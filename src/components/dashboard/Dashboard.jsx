@@ -2375,7 +2375,7 @@ function DashboardRepartidor({ session, onSignOut, onGoToProfile, onGoToPedidos,
   const [repNotifications, setRepNotifications] = useState([]);
   const [showRepNotifCenter, setShowRepNotifCenter] = useState(false);
   const [activeAlertPill, setActiveAlertPill] = useState(null);
-  const [filterOrders, setFilterOrders] = useState('todos');
+  const [filterOrders, setFilterOrders] = useState('activos');
   const [expandedOrderId, setExpandedOrderId] = useState(null);
   const [searchOrders, setSearchOrders] = useState('');
 

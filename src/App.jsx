@@ -16,8 +16,9 @@ import ClienteAlertas    from './components/cliente/ClienteAlertas';
 import RepartidorAlertas from './components/repartidor/RepartidorAlertas';
 import PedidosRealtimeBadge from './components/common/PedidosRealtimeBadge';
 import { usePedidosRealtime } from './hooks/usePedidosRealtime';
-import { initNativeNotifications, clearNativeAppBadge } from './lib/nativeNotifications';
+import { initNativeNotifications, clearNativeAppBadge, setNativeAppBadge } from './lib/nativeNotifications';
 import { initPushNotifications, unregisterPushNotifications } from './lib/pushNotifications';
+import { getRepartidorReadOrderIds } from './components/repartidor/RepartidorAlertas';
 
 import {
   LayoutDashboard,
@@ -98,12 +99,95 @@ export default function App() {
     hasNewOrder,
     newOrdersCount,
     resetNotification,
+    setHasNewOrder,
+    setNewOrdersCount,
   } = usePedidosRealtime({
     enabled: !!session?.user,
     table: 'pedidos_entregas',
     playSound: true,
     onNewOrder: handleIncomingNewOrder,
   });
+
+  // ── Sincronizar contador real de pedidos no abiertos (estilo WhatsApp) ──
+  const syncUnreadOrdersCount = useCallback(async () => {
+    const uid = session?.user?.id;
+    const currentRol = perfil?.rol;
+    if (!uid || !currentRol) return;
+
+    try {
+      let unreadCount = 0;
+
+      if (currentRol === 'repartidor') {
+        const { data: rep } = await supabase
+          .from('repartidores_datos')
+          .select('id')
+          .eq('profile_id', uid)
+          .maybeSingle();
+
+        if (rep?.id) {
+          const { data: activeOrders } = await supabase
+            .from('pedidos_entregas')
+            .select('id, estado')
+            .eq('repartidor_id', rep.id)
+            .in('estado', ['pendiente', 'confirmado', 'en_preparacion', 'en_camino']);
+
+          const readIds = getRepartidorReadOrderIds();
+          unreadCount = (activeOrders ?? []).filter(
+            (p) => !readIds.has(`${p.id}-asignado`)
+          ).length;
+        }
+      } else if (currentRol === 'comercio') {
+        const { data: com } = await supabase
+          .from('comercios_datos')
+          .select('id')
+          .eq('profile_id', uid)
+          .maybeSingle();
+
+        if (com?.id) {
+          const { count } = await supabase
+            .from('pedidos_entregas')
+            .select('id', { count: 'exact', head: true })
+            .eq('comercio_id', com.id)
+            .in('estado', ['pendiente', 'confirmado']);
+          unreadCount = count ?? 0;
+        }
+      } else if (currentRol === 'admin') {
+        const { count } = await supabase
+          .from('pedidos_entregas')
+          .select('id', { count: 'exact', head: true })
+          .eq('estado', 'pendiente');
+        unreadCount = count ?? 0;
+      }
+
+      setNewOrdersCount(unreadCount);
+      setHasNewOrder(unreadCount > 0);
+      setNativeAppBadge(unreadCount);
+    } catch (err) {
+      console.warn('[App] Error sincronizando contador de pedidos no leídos:', err);
+    }
+  }, [session?.user?.id, perfil?.rol, setHasNewOrder, setNewOrdersCount]);
+
+  useEffect(() => {
+    if (!session?.user?.id || !perfil?.rol) return;
+    syncUnreadOrdersCount();
+
+    const onSyncEvent = () => syncUnreadOrdersCount();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncUnreadOrdersCount();
+    };
+
+    window.addEventListener('levant_repartidor_read_orders_updated', onSyncEvent);
+    window.addEventListener('levant_repartidor_alert_event', onSyncEvent);
+    window.addEventListener('levant_nuevo_pedido_global', onSyncEvent);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.removeEventListener('levant_repartidor_read_orders_updated', onSyncEvent);
+      window.removeEventListener('levant_repartidor_alert_event', onSyncEvent);
+      window.removeEventListener('levant_nuevo_pedido_global', onSyncEvent);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [session?.user?.id, perfil?.rol, syncUnreadOrdersCount]);
 
   // Helper para identificar qué pestaña representa pedidos según el rol del usuario
   const isOrderTabForRole = (tabId, currentRol) => {
@@ -118,8 +202,13 @@ export default function App() {
     setTab(tabId);
     const currentRol = perfil?.rol ?? 'cliente';
     if (isOrderTabForRole(tabId, currentRol)) {
-      resetNotification();
-      clearNativeAppBadge();
+      if (currentRol === 'repartidor') {
+        // Para repartidor, mantener el conteo de pedidos no abiertos hasta que los abra
+        syncUnreadOrdersCount();
+      } else {
+        resetNotification();
+        clearNativeAppBadge();
+      }
     }
   };
 
@@ -329,7 +418,7 @@ export default function App() {
         >
           <div className="app-mobile-menu-hamburger">
             <Menu size={18} strokeWidth={2.2} />
-            <PedidosRealtimeBadge active={hasNewOrder} count={newOrdersCount} />
+            <PedidosRealtimeBadge active={hasNewOrder} count={newOrdersCount} variant="counter" />
           </div>
           <div className="app-mobile-logo-circle">
             <img src="/logo.png" alt="Levant" className="app-mobile-logo-img" />
@@ -456,6 +545,7 @@ export default function App() {
                       <PedidosRealtimeBadge
                         active={hasNewOrder && isOrdersTab}
                         count={newOrdersCount}
+                        variant="counter"
                       />
                     </span>
                     <span className="app-mobile-drawer-item-label">{t.label}</span>
@@ -512,6 +602,7 @@ export default function App() {
                     <PedidosRealtimeBadge
                       active={hasNewOrder && isOrdersTab}
                       count={newOrdersCount}
+                      variant="counter"
                     />
                   </span>
                   <span className="app-tab-label">{t.label}</span>

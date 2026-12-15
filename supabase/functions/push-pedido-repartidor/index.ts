@@ -149,6 +149,14 @@ Deno.serve(async (req) => {
     const dir = record.direccion_entrega ? ` · Entrega: ${record.direccion_entrega}` : '';
     const fcmUrl = `https://fcm.googleapis.com/v1/projects/${serviceAccount.project_id}/messages:send`;
 
+    // Contar pedidos activos del repartidor para mostrar el número rojo (badge) en el icono de la APK
+    const { count: activeCount } = await supabase
+      .from('pedidos_entregas')
+      .select('id', { count: 'exact', head: true })
+      .eq('repartidor_id', record.repartidor_id)
+      .in('estado', ['pendiente', 'confirmado', 'en_preparacion', 'en_camino']);
+    const badgeCount = Math.max(1, activeCount ?? 1);
+
     const results = await Promise.all(
       tokens.map(async ({ token }) => {
         const res = await fetch(fcmUrl, {
@@ -170,6 +178,7 @@ Deno.serve(async (req) => {
                   channel_id: 'levant_orders_channel',
                   sound: 'default',
                   default_vibrate_timings: true,
+                  notification_count: badgeCount,
                 },
               },
               data: {

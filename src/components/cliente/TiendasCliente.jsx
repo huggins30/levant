@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Geolocation } from '@capacitor/geolocation';
 import { supabase } from '../../lib/supabase';
 import { autoAsignarPedido, obtenerRepartidoresValorados } from '../../lib/asignacionPedidos';
 import './TiendasCliente.css';
@@ -235,27 +237,59 @@ export default function TiendasCliente({ session, onGoToPago }) {
   }, [showCheckout, session]);
 
   // ── Obtener ubicación GPS actual como enlace de Google Maps ──
-  const handleUseCurrentLocation = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setOrderResult('⚠️ Tu dispositivo no soporta geolocalización automática. Copia y pega el enlace desde Google Maps.');
-      return;
-    }
+  const handleUseCurrentLocation = async () => {
     setLocatingGps(true);
     setOrderResult(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
+
+    try {
+      if (Capacitor.isNativePlatform()) {
+        let perm = await Geolocation.checkPermissions();
+        if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
+          perm = await Geolocation.requestPermissions();
+        }
+        if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
+          setOrderResult('⚠️ Debes conceder permiso de ubicación a la app en los ajustes de tu teléfono.');
+          setLocatingGps(false);
+          return;
+        }
+
+        const pos = await Geolocation.getCurrentPosition({
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 0,
+        });
         const lat = pos.coords.latitude.toFixed(6);
         const lng = pos.coords.longitude.toFixed(6);
         setDireccion(`https://www.google.com/maps?q=${lat},${lng}`);
         setLocatingGps(false);
-      },
-      (err) => {
-        console.warn('Error obteniendo GPS:', err);
+        return;
+      }
+
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setOrderResult('⚠️ Tu dispositivo no soporta geolocalización automática. Copia y pega el enlace desde Google Maps.');
         setLocatingGps(false);
-        setOrderResult('⚠️ No se pudo obtener tu ubicación GPS. Activa la ubicación del teléfono o pega el enlace de Google Maps.');
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude.toFixed(6);
+          const lng = pos.coords.longitude.toFixed(6);
+          setDireccion(`https://www.google.com/maps?q=${lat},${lng}`);
+          setLocatingGps(false);
+        },
+        (err) => {
+          console.warn('Error obteniendo GPS:', err);
+          setLocatingGps(false);
+          setOrderResult('⚠️ No se pudo obtener tu ubicación GPS. Activa la ubicación del teléfono o pega el enlace de Google Maps.');
+        },
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+      );
+    } catch (err) {
+      console.warn('Error GPS nativo:', err);
+      setLocatingGps(false);
+      setOrderResult('⚠️ Activa el GPS del teléfono y concede permiso de ubicación, o pega el enlace de Google Maps.');
+    }
   };
 
   // ── Ejecutar compra con PAGO OBLIGATORIO Y CARGA DE COMPROBANTE ──

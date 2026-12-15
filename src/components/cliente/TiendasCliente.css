@@ -1262,3 +1262,73 @@
 .tc-rep-active-count--busy {
   color: #B45309;
 }
+
+/* ── Acciones y validación de Google Maps en dirección ── */
+.tc-maps-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
+
+.tc-maps-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.38rem 0.72rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--tc-border);
+  background: #FFFFFF;
+  color: var(--tc-text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.tc-maps-btn:hover:not(:disabled) {
+  background: #F4F6F8;
+  border-color: #1A1A1A;
+}
+
+.tc-maps-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.tc-maps-btn--gps {
+  background: #EAF4FD;
+  border-color: #B3D4FC;
+  color: #1351B4;
+}
+
+.tc-maps-btn--gps:hover:not(:disabled) {
+  background: #DCEBFC;
+  border-color: #1351B4;
+}
+
+.tc-maps-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.tc-maps-status--ok {
+  color: #108043;
+}
+
+.tc-maps-status--warn {
+  color: #B45309;
+}
+
+.tc-maps-preview-link {
+  color: #1351B4;
+  text-decoration: underline;
+  font-weight: 600;
+}

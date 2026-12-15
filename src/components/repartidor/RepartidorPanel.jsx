@@ -27,6 +27,12 @@ const PLACA_REGEX  = /^[A-Z0-9]{5,8}$/;
 // ── Geolocalización ─────────────────────────────────────────────
 const openNavigation = (address) => {
   if (!address) return;
+  // Si contiene un enlace directo de Google Maps, abrirlo directamente para ubicar el pin exacto
+  const urlMatch = address.match(/https?:\/\/(?:maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(?:www\.)?google\.com\/maps|maps\.google\.com\/)[^\s)]+/i);
+  if (urlMatch) {
+    window.open(urlMatch[0], '_blank');
+    return;
+  }
   const encoded = encodeURIComponent(address);
   // Abre Google Maps en el navegador/APK — en Android abre la app de mapas nativa
   window.open(`https://www.google.com/maps/search/?api=1&query=${encoded}`, '_blank');

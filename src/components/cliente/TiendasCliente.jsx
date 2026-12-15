@@ -29,6 +29,22 @@ const METODOS_PAGO = [
   { value: 'efectivo_bs',   label: '💴 Efectivo Bs' },
 ];
 
+const GOOGLE_MAPS_URL_REGEX = /^https?:\/\/(?:maps\.app\.goo\.gl\/|goo\.gl\/maps\/|(?:www\.)?google\.com\/maps|maps\.google\.com\/)/i;
+const COORDS_REGEX = /^-?\d{1,3}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?$/;
+
+function isValidGoogleMapsAddress(value) {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return false;
+  return GOOGLE_MAPS_URL_REGEX.test(trimmed) || COORDS_REGEX.test(trimmed);
+}
+
+function getGoogleMapsPreviewUrl(value) {
+  const trimmed = (value || '').trim();
+  if (GOOGLE_MAPS_URL_REGEX.test(trimmed)) return trimmed;
+  if (COORDS_REGEX.test(trimmed)) return `https://www.google.com/maps?q=${encodeURIComponent(trimmed)}`;
+  return null;
+}
+
 export default function TiendasCliente({ session, onGoToPago }) {
   const [comercios, setComercios]       = useState([]);
   const [loading, setLoading]           = useState(true);
@@ -43,6 +59,7 @@ export default function TiendasCliente({ session, onGoToPago }) {
   const [showCheckout, setShowCheckout] = useState(false);
   const [direccion, setDireccion]       = useState('');
   const [referencia, setReferencia]     = useState('');
+  const [locatingGps, setLocatingGps]   = useState(false);
   const [ordering, setOrdering]         = useState(false);
   const [orderResult, setOrderResult]   = useState(null); // 'ok' | error string
   const [createdPedidoId, setCreatedPedidoId] = useState(null);
@@ -189,7 +206,11 @@ export default function TiendasCliente({ session, onGoToPago }) {
       .eq('profile_id', session.user.id)
       .maybeSingle()
       .then(({ data }) => {
-        if (data?.direccion) setDireccion(data.direccion);
+        if (data?.direccion && isValidGoogleMapsAddress(data.direccion)) {
+          setDireccion(data.direccion);
+        } else if (data?.direccion && !data?.punto_referencia) {
+          setReferencia(data.direccion);
+        }
         if (data?.punto_referencia) setReferencia(data.punto_referencia);
       });
 
@@ -213,10 +234,38 @@ export default function TiendasCliente({ session, onGoToPago }) {
       .finally(() => setLoadingReps(false));
   }, [showCheckout, session]);
 
+  // ── Obtener ubicación GPS actual como enlace de Google Maps ──
+  const handleUseCurrentLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setOrderResult('⚠️ Tu dispositivo no soporta geolocalización automática. Copia y pega el enlace desde Google Maps.');
+      return;
+    }
+    setLocatingGps(true);
+    setOrderResult(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(6);
+        const lng = pos.coords.longitude.toFixed(6);
+        setDireccion(`https://www.google.com/maps?q=${lat},${lng}`);
+        setLocatingGps(false);
+      },
+      (err) => {
+        console.warn('Error obteniendo GPS:', err);
+        setLocatingGps(false);
+        setOrderResult('⚠️ No se pudo obtener tu ubicación GPS. Activa la ubicación del teléfono o pega el enlace de Google Maps.');
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  };
+
   // ── Ejecutar compra con PAGO OBLIGATORIO Y CARGA DE COMPROBANTE ──
   const handleOrder = async () => {
     if (!direccion.trim()) {
-      setOrderResult('⚠️ Debes indicar una dirección de entrega.');
+      setOrderResult('⚠️ Debes indicar la ubicación de entrega en Google Maps.');
+      return;
+    }
+    if (!isValidGoogleMapsAddress(direccion)) {
+      setOrderResult('📍 La dirección debe ser un enlace válido de Google Maps (ej: https://maps.app.goo.gl/...) o coordenadas. Usa el botón "Usar mi ubicación actual".');
       return;
     }
     if (cartItems.length === 0) return;
@@ -603,16 +652,54 @@ export default function TiendasCliente({ session, onGoToPago }) {
                     </div>
                   </div>
 
-                  {/* Dirección de entrega */}
+                  {/* Dirección de entrega (Google Maps) */}
                   <div className="tc-checkout-field">
-                    <label htmlFor="tc-dir">📍 Dirección de entrega *</label>
+                    <label htmlFor="tc-dir">📍 Dirección de entrega (Google Maps) *</label>
                     <input
                       id="tc-dir"
-                      type="text"
-                      placeholder="Av. / Calle, Edificio, Piso…"
+                      type="url"
+                      placeholder="Pega enlace de Google Maps (https://maps.app.goo.gl/...)"
                       value={direccion}
                       onChange={e => setDireccion(e.target.value)}
                     />
+                    <div className="tc-maps-actions">
+                      <button
+                        type="button"
+                        className="tc-maps-btn tc-maps-btn--gps"
+                        onClick={handleUseCurrentLocation}
+                        disabled={locatingGps}
+                      >
+                        {locatingGps ? '⏳ Obteniendo GPS...' : '📍 Usar mi ubicación actual'}
+                      </button>
+                      <button
+                        type="button"
+                        className="tc-maps-btn"
+                        onClick={() => window.open('https://www.google.com/maps', '_blank')}
+                      >
+                        🗺️ Abrir Google Maps
+                      </button>
+                    </div>
+                    {direccion.trim() && (
+                      isValidGoogleMapsAddress(direccion) ? (
+                        <div className="tc-maps-status tc-maps-status--ok">
+                          <span>✓ Enlace de Google Maps válido</span>
+                          {getGoogleMapsPreviewUrl(direccion) && (
+                            <a
+                              href={getGoogleMapsPreviewUrl(direccion)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="tc-maps-preview-link"
+                            >
+                              Ver pin en mapa ↗
+                            </a>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="tc-maps-status tc-maps-status--warn">
+                          ⚠️ Pega un enlace de Google Maps o presiona "Usar mi ubicación actual"
+                        </div>
+                      )
+                    )}
                   </div>
 
                   <div className="tc-checkout-field">

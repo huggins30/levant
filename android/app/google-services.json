@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "752503888153",
+    "project_id": "levant-app-82b94",
+    "storage_bucket": "levant-app-82b94.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:752503888153:android:dd797103ff9f78b11f4d88",
+        "android_client_info": {
+          "package_name": "com.levant.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDVYyRn1bo-yBzgik1AL6_OSqrTPpZ2Hzg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

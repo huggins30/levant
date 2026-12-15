@@ -17,6 +17,7 @@ import RepartidorAlertas from './components/repartidor/RepartidorAlertas';
 import PedidosRealtimeBadge from './components/common/PedidosRealtimeBadge';
 import { usePedidosRealtime } from './hooks/usePedidosRealtime';
 import { initNativeNotifications, clearNativeAppBadge } from './lib/nativeNotifications';
+import { initPushNotifications, unregisterPushNotifications } from './lib/pushNotifications';
 
 import {
   LayoutDashboard,
@@ -146,10 +147,26 @@ export default function App() {
     }
   };
 
+  const handleSignOut = async () => {
+    await unregisterPushNotifications();
+    await supabase.auth.signOut();
+  };
+
   // ── Inicializar notificaciones nativas de Android / APK ─────────
   useEffect(() => {
     initNativeNotifications();
   }, []);
+
+  // ── Registrar Push Notifications (FCM) mientras haya sesión abierta ─
+  useEffect(() => {
+    if (!session?.user?.id) return;
+    initPushNotifications(session.user.id, () => {
+      const currentRol = perfil?.rol ?? 'cliente';
+      if (currentRol === 'repartidor') handleSelectTab('pedidos');
+      else if (currentRol === 'comercio' || currentRol === 'admin') handleSelectTab('panel');
+      else handleSelectTab('historial');
+    });
+  }, [session?.user?.id, perfil?.rol]);
 
   // ── Auth listener ───────────────────────────────────────────────
   useEffect(() => {
@@ -455,7 +472,7 @@ export default function App() {
                 className="app-mobile-drawer-logout"
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  supabase.auth.signOut();
+                  handleSignOut();
                 }}
               >
                 <LogOut size={16} strokeWidth={2} />
@@ -507,7 +524,7 @@ export default function App() {
           <button
             id="btn-logout-mobile"
             className="app-tab-logout-mobile"
-            onClick={() => supabase.auth.signOut()}
+            onClick={handleSignOut}
             title="Cerrar Sesión"
           >
             <span className="app-tab-icon-wrap">
@@ -526,7 +543,7 @@ export default function App() {
             <span>{rol.toUpperCase()}</span>
           </span>
           <button id="btn-logout" className="app-logout"
-            onClick={() => supabase.auth.signOut()}>
+            onClick={handleSignOut}>
             <LogOut size={16} strokeWidth={2.1} />
             <span>Cerrar Sesión</span>
           </button>
@@ -540,7 +557,7 @@ export default function App() {
           <Dashboard
             session={session}
             rol={rol}
-            onSignOut={() => supabase.auth.signOut()}
+            onSignOut={handleSignOut}
             onGoToProfile={() => handleSelectTab(rol === 'cliente' ? 'perfil' : 'panel')}
             onGoToTracking={handleGoToTracking}
             onGoToPedidos={() => handleSelectTab('pedidos')}

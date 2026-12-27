@@ -94,18 +94,6 @@ export default function TiendasCliente({ session, onGoToPago }) {
     return () => URL.revokeObjectURL(url);
   }, [pagoFile]);
 
-  // Validación en vivo del comprobante OCR contra lo ingresado por el cliente
-  const ocrValidation = ocrResult
-    ? validateReceiptAgainstForm(ocrResult, {
-        metodo: pagoMetodo,
-        bancoOrigen: pagoBancoOrigen,
-        bancoDestino: pagoBancoDestino,
-        referencia: pagoReferencia,
-        montoBs: pagoMontoBs,
-        montoUsd: cartTotal.toFixed(2),
-      })
-    : null;
-
   const applyOcrFields = useCallback((result, onlyEmpty = true) => {
     if (!result || result.skipped) return;
     if (result.metodoSugerido && (onlyEmpty ? !pagoReferencia : true)) {
@@ -277,6 +265,18 @@ export default function TiendasCliente({ session, onGoToPago }) {
   const cartItems = productos.filter(p => cart[p.id]);
   const cartTotal = cartItems.reduce((sum, p) => sum + (p.precio_usd * (cart[p.id] || 0)), 0);
   const cartCount = Object.values(cart).reduce((s, q) => s + q, 0);
+
+  // Validación en vivo del comprobante OCR contra lo ingresado por el cliente
+  const ocrValidation = ocrResult
+    ? validateReceiptAgainstForm(ocrResult, {
+        metodo: pagoMetodo,
+        bancoOrigen: pagoBancoOrigen,
+        bancoDestino: pagoBancoDestino,
+        referencia: pagoReferencia,
+        montoBs: pagoMontoBs,
+        montoUsd: cartTotal.toFixed(2),
+      })
+    : null;
 
   // ── Cargar dirección guardada y repartidores valorados ──
   useEffect(() => {

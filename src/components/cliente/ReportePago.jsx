@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { autoAsignarPedido } from '../../lib/asignacionPedidos';
+import { analyzePaymentReceipt, validateReceiptAgainstForm } from '../../lib/comprobanteOcr';
+import VerificacionComprobante from '../common/VerificacionComprobante';
 import './ReportePago.css';
 
 const BANCOS_VE = [
@@ -36,6 +38,10 @@ export default function ReportePago({ session, pedidoId, onReported }) {
   const [errorMessage, setErrorMessage]       = useState('');
   const [file, setFile]                       = useState(null);
   const [preview, setPreview]                 = useState(null);
+  const [ocrScanning, setOcrScanning]         = useState(false);
+  const [ocrProgress, setOcrProgress]         = useState({ stage: '', progress: 0 });
+  const [ocrResult, setOcrResult]             = useState(null);
+  const [ocrError, setOcrError]               = useState(null);
 
   const [pedidos, setPedidos]                 = useState([]);
   const [selectedPedidoId, setSelectedPedidoId] = useState(pedidoId || '');
@@ -140,6 +146,60 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     if (errors[name] || errors.monto) setErrors(prev => ({ ...prev, [name]: '', monto: '' }));
   };
 
+  const ocrValidation = ocrResult
+    ? validateReceiptAgainstForm(ocrResult, {
+        metodo: form.metodo,
+        bancoOrigen: form.banco_origen,
+        bancoDestino: form.banco_destino,
+        referencia: form.referencia,
+        montoBs: form.monto_bs,
+        montoUsd: form.monto_usd,
+      })
+    : null;
+
+  const applyOcrFields = useCallback((result) => {
+    if (!result || result.skipped) return;
+    setForm((prev) => ({
+      ...prev,
+      metodo: result.metodoSugerido || prev.metodo,
+      referencia: result.referencia || prev.referencia,
+      monto_bs: result.montoBs ? String(result.montoBs) : prev.monto_bs,
+      monto_usd: !prev.monto_usd && result.montoUsd ? String(result.montoUsd) : prev.monto_usd,
+      banco_origen: result.bancosDetectados?.[0] || prev.banco_origen,
+      banco_destino: result.bancosDetectados?.[1] || prev.banco_destino,
+    }));
+  }, []);
+
+  const runReceiptOcr = useCallback(async (targetFile) => {
+    if (!targetFile) return;
+    setOcrScanning(true);
+    setOcrError(null);
+    setOcrResult(null);
+    setOcrProgress({ stage: 'Preparando imagen...', progress: 5 });
+
+    try {
+      const result = await analyzePaymentReceipt(targetFile, (p) => setOcrProgress(p));
+      setOcrResult(result);
+
+      if (result && !result.skipped && result.esComprobante) {
+        setForm((prev) => ({
+          ...prev,
+          metodo: result.metodoSugerido || prev.metodo,
+          referencia: prev.referencia.trim() ? prev.referencia : (result.referencia || ''),
+          monto_bs: prev.monto_bs ? prev.monto_bs : (result.montoBs ? String(result.montoBs) : ''),
+          monto_usd: prev.monto_usd ? prev.monto_usd : (result.montoUsd ? String(result.montoUsd) : ''),
+          banco_origen: prev.banco_origen || result.bancosDetectados?.[0] || '',
+          banco_destino: prev.banco_destino || result.bancosDetectados?.[1] || '',
+        }));
+      }
+    } catch (err) {
+      console.warn('[ReportePago] Error OCR:', err);
+      setOcrError('No pudimos leer el texto de esta imagen. Intenta con una captura más nítida.');
+    } finally {
+      setOcrScanning(false);
+    }
+  }, []);
+
   const handleFile = (e) => {
     const f = e.target.files?.[0];
     if (f && f.size > 5 * 1024 * 1024) {
@@ -147,7 +207,12 @@ export default function ReportePago({ session, pedidoId, onReported }) {
       return;
     }
     setFile(f ?? null);
+    setOcrResult(null);
+    setOcrError(null);
     setErrors(prev => ({ ...prev, file: '' }));
+    if (f) {
+      runReceiptOcr(f);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -155,6 +220,18 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     const validationErrors = validate();
     if (Object.keys(validationErrors).length) {
       setErrors(validationErrors);
+      return;
+    }
+
+    if (ocrScanning) {
+      setErrorMessage('Espera a que termine la lectura y validación del comprobante.');
+      setStatus('error');
+      return;
+    }
+    if (ocrValidation && ocrValidation.status === 'invalid') {
+      const firstErr = ocrValidation.checks.find((c) => c.level === 'error')?.label;
+      setErrorMessage(`El comprobante no pasó la validación: ${firstErr || 'revisa que la captura coincida con los datos.'}`);
+      setStatus('error');
       return;
     }
 
@@ -200,7 +277,10 @@ export default function ReportePago({ session, pedidoId, onReported }) {
         monto_bs:       form.monto_bs  ? parseFloat(form.monto_bs)  : null,
         monto_usd:      form.monto_usd ? parseFloat(form.monto_usd) : null,
         tasa_bcv:       form.tasa_bcv  ? parseFloat(form.tasa_bcv)  : null,
-        notas:          form.notas.trim() || null,
+        notas:          [
+          form.notas.trim(),
+          ocrValidation ? `[OCR: ${ocrValidation.summary}${ocrResult?.referencia ? ` · Ref:${ocrResult.referencia}` : ''}${ocrResult?.montoBs ? ` · Bs.${ocrResult.montoBs.toFixed(2)}` : ''}]` : '',
+        ].filter(Boolean).join(' ') || null,
         comprobante_url,
       };
 
@@ -234,6 +314,8 @@ export default function ReportePago({ session, pedidoId, onReported }) {
       setStatus('success');
       setForm(defaultForm);
       setFile(null);
+      setOcrResult(null);
+      setOcrError(null);
       onReported?.();
     } catch (err) {
       console.error('Error enviando reporte de pago:', err);
@@ -415,6 +497,16 @@ export default function ReportePago({ session, pedidoId, onReported }) {
             </label>
             <input id="rp-file" type="file" accept="image/*,.pdf" onChange={handleFile} className="rp-file-hidden" />
             {errors.file && <span className="rp-error">{errors.file}</span>}
+
+            <VerificacionComprobante
+              scanning={ocrScanning}
+              progress={ocrProgress}
+              ocrResult={ocrResult}
+              validation={ocrValidation}
+              error={ocrError}
+              onApplyDetected={() => applyOcrFields(ocrResult)}
+              onRetry={() => file && runReceiptOcr(file)}
+            />
           </div>
 
           {/* ── Alerts ── */}
@@ -428,8 +520,13 @@ export default function ReportePago({ session, pedidoId, onReported }) {
           )}
 
           {/* ── Submit ── */}
-          <button id="rp-submit" type="submit" className="rp-btn-primary" disabled={loading}>
-            {loading ? <span className="rp-spinner" /> : '📤 Enviar reporte de pago'}
+          <button
+            id="rp-submit"
+            type="submit"
+            className="rp-btn-primary"
+            disabled={loading || ocrScanning || ocrValidation?.status === 'invalid'}
+          >
+            {loading ? <span className="rp-spinner" /> : ocrScanning ? 'Validando comprobante...' : '📤 Enviar reporte de pago'}
           </button>
         </form>
       </div>

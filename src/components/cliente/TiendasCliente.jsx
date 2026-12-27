@@ -3,6 +3,8 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import { supabase } from '../../lib/supabase';
 import { autoAsignarPedido, obtenerRepartidoresValorados } from '../../lib/asignacionPedidos';
+import { analyzePaymentReceipt, validateReceiptAgainstForm } from '../../lib/comprobanteOcr';
+import VerificacionComprobante from '../common/VerificacionComprobante';
 import './TiendasCliente.css';
 
 const CAT_ICONS = {
@@ -79,6 +81,10 @@ export default function TiendasCliente({ session, onGoToPago }) {
   const [pagoNotas, setPagoNotas]               = useState('');
   const [pagoFile, setPagoFile]                 = useState(null);
   const [pagoPreview, setPagoPreview]           = useState(null);
+  const [ocrScanning, setOcrScanning]           = useState(false);
+  const [ocrProgress, setOcrProgress]           = useState({ stage: '', progress: 0 });
+  const [ocrResult, setOcrResult]               = useState(null);
+  const [ocrError, setOcrError]                 = useState(null);
 
   // Preview de comprobante de pago
   useEffect(() => {
@@ -87,6 +93,70 @@ export default function TiendasCliente({ session, onGoToPago }) {
     setPagoPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [pagoFile]);
+
+  // Validación en vivo del comprobante OCR contra lo ingresado por el cliente
+  const ocrValidation = ocrResult
+    ? validateReceiptAgainstForm(ocrResult, {
+        metodo: pagoMetodo,
+        bancoOrigen: pagoBancoOrigen,
+        bancoDestino: pagoBancoDestino,
+        referencia: pagoReferencia,
+        montoBs: pagoMontoBs,
+        montoUsd: cartTotal.toFixed(2),
+      })
+    : null;
+
+  const applyOcrFields = useCallback((result, onlyEmpty = true) => {
+    if (!result || result.skipped) return;
+    if (result.metodoSugerido && (onlyEmpty ? !pagoReferencia : true)) {
+      setPagoMetodo(result.metodoSugerido);
+    }
+    if (result.referencia && (!onlyEmpty || !pagoReferencia.trim())) {
+      setPagoReferencia(result.referencia);
+    }
+    if (result.montoBs && (!onlyEmpty || !pagoMontoBs)) {
+      setPagoMontoBs(String(result.montoBs));
+    }
+    if (result.bancosDetectados?.length > 0) {
+      if (!onlyEmpty || !pagoBancoOrigen) {
+        setPagoBancoOrigen(result.bancosDetectados[0]);
+      }
+      if (result.bancosDetectados[1] && (!onlyEmpty || !pagoBancoDestino)) {
+        setPagoBancoDestino(result.bancosDetectados[1]);
+      }
+    }
+  }, [pagoReferencia, pagoMontoBs, pagoBancoOrigen, pagoBancoDestino]);
+
+  const runReceiptOcr = useCallback(async (file) => {
+    if (!file) return;
+    setOcrScanning(true);
+    setOcrError(null);
+    setOcrResult(null);
+    setOcrProgress({ stage: 'Preparando imagen...', progress: 5 });
+
+    try {
+      const result = await analyzePaymentReceipt(file, (p) => setOcrProgress(p));
+      setOcrResult(result);
+
+      // Autocompletar campos vacíos automáticamente si se detectaron en la imagen
+      if (result && !result.skipped && result.esComprobante) {
+        if (result.metodoSugerido) setPagoMetodo((prev) => prev || result.metodoSugerido);
+        if (result.referencia) setPagoReferencia((prev) => (prev.trim() ? prev : result.referencia));
+        if (result.montoBs) setPagoMontoBs((prev) => (prev ? prev : String(result.montoBs)));
+        if (result.bancosDetectados?.length > 0) {
+          setPagoBancoOrigen((prev) => prev || result.bancosDetectados[0]);
+          if (result.bancosDetectados[1]) {
+            setPagoBancoDestino((prev) => prev || result.bancosDetectados[1]);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[TiendasCliente] Error leyendo comprobante con OCR:', err);
+      setOcrError('No pudimos leer el texto de esta imagen. Intenta con una captura más clara o verifica tu conexión.');
+    } finally {
+      setOcrScanning(false);
+    }
+  }, []);
 
   const resetPagoForm = () => {
     setPagoMetodo('pago_movil');
@@ -97,6 +167,10 @@ export default function TiendasCliente({ session, onGoToPago }) {
     setPagoNotas('');
     setPagoFile(null);
     setPagoPreview(null);
+    setOcrScanning(false);
+    setOcrProgress({ stage: '', progress: 0 });
+    setOcrResult(null);
+    setOcrError(null);
     setSelectedRepId('');
   };
 
@@ -107,8 +181,13 @@ export default function TiendasCliente({ session, onGoToPago }) {
       return;
     }
     setPagoFile(f || null);
+    setOcrResult(null);
+    setOcrError(null);
     if (orderResult && orderResult.includes('comprobante')) {
       setOrderResult(null);
+    }
+    if (f) {
+      runReceiptOcr(f);
     }
   };
 
@@ -327,6 +406,17 @@ export default function TiendasCliente({ session, onGoToPago }) {
       return;
     }
 
+    // Validación OCR del comprobante
+    if (ocrScanning) {
+      setOrderResult('⏳ Espera un momento mientras terminamos de leer y validar tu comprobante de pago.');
+      return;
+    }
+    if (ocrValidation && ocrValidation.status === 'invalid') {
+      const firstErr = ocrValidation.checks.find((c) => c.level === 'error')?.label;
+      setOrderResult(`El comprobante no pasó la validación: ${firstErr || 'verifica que la imagen y los datos ingresados coincidan.'}`);
+      return;
+    }
+
     setOrdering(true);
     setOrderResult(null);
 
@@ -431,7 +521,10 @@ export default function TiendasCliente({ session, onGoToPago }) {
         referencia:      pagoReferencia.trim(),
         monto_usd:       parseFloat(cartTotal.toFixed(2)),
         monto_bs:        pagoMontoBs ? parseFloat(pagoMontoBs) : null,
-        notas:           pagoNotas.trim() || null,
+        notas:           [
+          pagoNotas.trim(),
+          ocrValidation ? `[OCR: ${ocrValidation.summary}${ocrResult?.referencia ? ` · Ref:${ocrResult.referencia}` : ''}${ocrResult?.montoBs ? ` · Bs.${ocrResult.montoBs.toFixed(2)}` : ''}]` : '',
+        ].filter(Boolean).join(' ') || null,
         comprobante_url: comprobante_url,
         estado:          'pendiente',
       };
@@ -954,6 +1047,16 @@ export default function TiendasCliente({ session, onGoToPago }) {
                         className="tc-file-hidden"
                         onChange={handlePagoFileChange}
                       />
+
+                      <VerificacionComprobante
+                        scanning={ocrScanning}
+                        progress={ocrProgress}
+                        ocrResult={ocrResult}
+                        validation={ocrValidation}
+                        error={ocrError}
+                        onApplyDetected={() => applyOcrFields(ocrResult, false)}
+                        onRetry={() => pagoFile && runReceiptOcr(pagoFile)}
+                      />
                     </div>
                   </div>
 
@@ -986,13 +1089,23 @@ export default function TiendasCliente({ session, onGoToPago }) {
                         </button>
                         <button
                           id="tc-confirm-order"
-                          className={`tc-btn-buy ${!pagoFile ? 'tc-btn-buy--disabled' : ''}`}
+                          className={`tc-btn-buy ${(!pagoFile || ocrScanning || ocrValidation?.status === 'invalid') ? 'tc-btn-buy--disabled' : ''}`}
                           onClick={handleOrder}
-                          disabled={ordering || !pagoFile}
-                          title={!pagoFile ? 'Debes adjuntar la imagen del comprobante de pago para continuar' : 'Generar pedido y registrar pago'}
+                          disabled={ordering || !pagoFile || ocrScanning || ocrValidation?.status === 'invalid'}
+                          title={
+                            !pagoFile
+                              ? 'Debes adjuntar la imagen del comprobante de pago para continuar'
+                              : ocrScanning
+                                ? 'Leyendo comprobante de pago...'
+                                : ocrValidation?.status === 'invalid'
+                                  ? 'El comprobante no pasó la validación'
+                                  : 'Generar pedido y registrar pago'
+                          }
                         >
                           {ordering ? (
                             <><span className="tc-spinner" /> Registrando pedido y pago...</>
+                          ) : ocrScanning ? (
+                            <><span className="tc-spinner" /> Validando comprobante...</>
                           ) : (
                             <>💳 Generar Pedido con Pago</>
                           )}

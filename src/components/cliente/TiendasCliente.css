@@ -901,8 +901,19 @@
 
 .tc-payment-grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0.75rem;
+}
+
+.tc-payment-grid-2 > .tc-checkout-field {
+  min-width: 0;
+}
+
+.tc-payment-grid-2 input,
+.tc-payment-grid-2 select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 @media (max-width: 480px) {

@@ -9,6 +9,12 @@ import {
   setClientSoundEnabled
 } from './clienteAlertSound';
 import { sendNativeNotification } from '../../lib/nativeNotifications';
+import {
+  getScopedReadKeys,
+  isScopedOrderRead,
+  markScopedOrdersAsRead,
+  ensureReadStateSynced,
+} from '../../lib/notificacionesLeidas';
 import '../comercio/ComercioAlertas.css';
 import './ClienteAlertas.css';
 
@@ -16,6 +22,10 @@ import './ClienteAlertas.css';
  * ── Gestión centralizada de pedidos leídos y alertados por el Cliente ─────────────
  */
 const alertedClientInMemory = new Set();
+
+export function clearClientAlertMemory() {
+  alertedClientInMemory.clear();
+}
 
 export function hasClientBeenAlerted(orderId, tipo = 'repartidor') {
   if (!orderId) return true;
@@ -52,50 +62,31 @@ export function markClientAlerted(orderId, tipo = 'repartidor') {
 }
 
 export function getClientReadOrderIds() {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = localStorage.getItem('levant_client_read_order_ids');
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set();
-  }
+  return getScopedReadKeys('cliente');
 }
 
 export function isClientOrderRead(orderId, tipo = 'repartidor') {
   if (!orderId) return true;
-  const readIds = getClientReadOrderIds();
-  const key = `${orderId}-${tipo}`;
-  return readIds.has(key);
+  return isScopedOrderRead('cliente', `${orderId}-${tipo}`);
 }
 
 export function markClientOrderAsRead(orderId, tipo = 'repartidor') {
-  if (!orderId || typeof window === 'undefined') return;
-  try {
-    const readIds = getClientReadOrderIds();
-    readIds.add(`${orderId}-${tipo}`);
-    localStorage.setItem('levant_client_read_order_ids', JSON.stringify([...readIds]));
-    markClientAlerted(orderId, tipo);
-    window.dispatchEvent(new CustomEvent('levant_client_read_orders_updated', { detail: { orderId, tipo } }));
-  } catch (err) {
-    console.warn('Error al guardar alerta de cliente como leída:', err);
-  }
+  if (!orderId) return;
+  markClientAlerted(orderId, tipo);
+  markScopedOrdersAsRead('cliente', [`${orderId}-${tipo}`], { orderId, tipo });
 }
 
 export function markAllClientOrdersAsRead(notifications = []) {
-  if (typeof window === 'undefined') return;
-  try {
-    const readIds = getClientReadOrderIds();
-    notifications.forEach((n) => {
-      if (n.orderId) {
-        const t = n.tipo || 'repartidor';
-        readIds.add(`${n.orderId}-${t}`);
-        markClientAlerted(n.orderId, t);
-      }
-    });
-    localStorage.setItem('levant_client_read_order_ids', JSON.stringify([...readIds]));
-    window.dispatchEvent(new CustomEvent('levant_client_read_orders_updated'));
-  } catch (err) {
-    console.warn('Error al marcar todas las alertas de cliente como leídas:', err);
+  const keys = [];
+  notifications.forEach((n) => {
+    if (n.orderId) {
+      const t = n.tipo || 'repartidor';
+      keys.push(`${n.orderId}-${t}`);
+      markClientAlerted(n.orderId, t);
+    }
+  });
+  if (keys.length > 0) {
+    markScopedOrdersAsRead('cliente', keys, { all: true });
   }
 }
 
@@ -178,8 +169,11 @@ export function ClienteAlertToasts({ toasts, onDismiss, onGoToTracking }) {
                 <button
                   type="button"
                   className="ca-toast-close"
-                  onClick={() => onDismiss(toast.id)}
-                  title="Cerrar alerta"
+                  onClick={() => {
+                    markClientOrderAsRead(toast.orderId, 'repartidor');
+                    onDismiss(toast.id);
+                  }}
+                  title="Cerrar y marcar como leída"
                   aria-label="Cerrar alerta"
                 >
                   ✕
@@ -214,6 +208,7 @@ export function ClienteAlertToasts({ toasts, onDismiss, onGoToTracking }) {
                   type="button"
                   className="ca-toast-btn-primary"
                   onClick={() => {
+                    markClientOrderAsRead(toast.orderId, 'repartidor');
                     onDismiss(toast.id);
                     onGoToTracking?.(toast.orderId);
                   }}
@@ -223,7 +218,10 @@ export function ClienteAlertToasts({ toasts, onDismiss, onGoToTracking }) {
                 <button
                   type="button"
                   className="ca-toast-btn-secondary"
-                  onClick={() => onDismiss(toast.id)}
+                  onClick={() => {
+                    markClientOrderAsRead(toast.orderId, 'repartidor');
+                    onDismiss(toast.id);
+                  }}
                 >
                   Entendido
                 </button>
@@ -626,6 +624,7 @@ export default function ClienteAlertas({ session, rol, onGoToTracking }) {
     // Inicializar mapa de pedidos activos y verificar asignaciones recientes
     async function initCheck() {
       try {
+        await ensureReadStateSynced();
         const { data, error } = await supabase
           .from('pedidos_entregas')
           .select(`
@@ -639,7 +638,7 @@ export default function ClienteAlertas({ session, rol, onGoToTracking }) {
           .eq('cliente_id', userId)
           .neq('estado', 'cancelado')
           .order('created_at', { ascending: false })
-          .limit(10);
+          .limit(30);
 
         if (!isMounted || error || !data) return;
 

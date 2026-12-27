@@ -23,6 +23,7 @@ export function usePedidosRealtime({
   filter = undefined,
   enabled = true,
   playSound = true,
+  shouldAlert = null,
   onNewOrder = null,
 } = {}) {
   const [hasNewOrder, setHasNewOrder] = useState(false);
@@ -31,11 +32,16 @@ export function usePedidosRealtime({
 
   const alertedOrdersRef = useRef(new Set());
   const onNewOrderRef = useRef(onNewOrder);
+  const shouldAlertRef = useRef(shouldAlert);
   onNewOrderRef.current = onNewOrder;
+  shouldAlertRef.current = shouldAlert;
 
   const handleIncomingOrder = useCallback((orderData) => {
     if (!orderData?.id) return;
     if (alertedOrdersRef.current.has(orderData.id)) return;
+    if (typeof shouldAlertRef.current === 'function' && !shouldAlertRef.current(orderData)) {
+      return;
+    }
     alertedOrdersRef.current.add(orderData.id);
 
     // Actualizar estados reactivos
@@ -70,7 +76,12 @@ export function usePedidosRealtime({
   }, [playSound]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      alertedOrdersRef.current.clear();
+      setHasNewOrder(false);
+      setNewOrdersCount(0);
+      return;
+    }
 
     let isMounted = true;
     let bc = null;

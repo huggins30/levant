@@ -12,7 +12,9 @@ import {
   getReadOrderIds, 
   isOrderRead, 
   markOrderAsRead, 
-  markAllOrdersAsRead 
+  markAllOrdersAsRead,
+  hasComercioBeenAlerted,
+  markComercioAlerted,
 } from '../comercio/ComercioAlertas';
 import {
   ClienteAlertCenter,
@@ -560,13 +562,17 @@ function DashboardCliente({ session, onSignOut, onGoToProfile, onGoToTracking, o
     }
   }, [pedidos, readIdsState]);
 
-  // Escuchar cambios de IDs leídos desde otras pestañas o desde markClientOrderAsRead
+  // Escuchar cambios de IDs leídos desde otras pestañas, Supabase sync o desde markClientOrderAsRead
   useEffect(() => {
     const syncReadIds = () => {
       setReadIdsState(getClientReadOrderIds());
     };
     window.addEventListener('levant_client_read_orders_updated', syncReadIds);
-    return () => window.removeEventListener('levant_client_read_orders_updated', syncReadIds);
+    window.addEventListener('levant_read_state_synced', syncReadIds);
+    return () => {
+      window.removeEventListener('levant_client_read_orders_updated', syncReadIds);
+      window.removeEventListener('levant_read_state_synced', syncReadIds);
+    };
   }, []);
 
   const handleMarkItemAsRead = (orderId, tipo) => {
@@ -1364,28 +1370,14 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
 
   // ── Alertas en Tiempo Real para Dashboard Comercio ─────────────
   const [alertToasts, setAlertToasts] = useState([]);
-  const [alertNotifications, setAlertNotifications] = useState(() => {
-    try {
-      const saved = localStorage.getItem('levant_comercio_notifs');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [alertNotifications, setAlertNotifications] = useState([]);
+  const [readIdsVersion, setReadIdsVersion] = useState(0);
   const [showNotifCenter, setShowNotifCenter] = useState(false);
   const [activeAlertPill, setActiveAlertPill] = useState(null);
   const knownOrdersRef = useRef(new Map());
   const initialLoadedRef = useRef(false);
   const alertedEventsRef = useRef(new Set());
   const dismissedPillsRef = useRef(new Set());
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('levant_comercio_notifs', JSON.stringify(alertNotifications.slice(0, 50)));
-    } catch {
-      // Ignorar
-    }
-  }, [alertNotifications]);
 
   // ── Sincronizar pedidos con las alertas para que SOLO los pedidos no leídos aparezcan ──
   useEffect(() => {
@@ -1465,11 +1457,12 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
       // Si todos fueron leídos: la alerta NO debe aparecer más
       setActiveAlertPill(null);
     }
-  }, [pedidos]);
+  }, [pedidos, readIdsVersion]);
 
-  // ── Sincronizar en tiempo real cuando se lean alertas ────────────
+  // ── Sincronizar en tiempo real cuando se lean alertas o sincronice Supabase ──
   useEffect(() => {
     const handleReadUpdated = () => {
+      setReadIdsVersion((v) => v + 1);
       const readIds = getReadOrderIds();
       setAlertNotifications((prev) => {
         const next = prev.filter((n) => {
@@ -1516,15 +1509,23 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
     };
 
     window.addEventListener('levant_read_orders_updated', handleReadUpdated);
-    return () => window.removeEventListener('levant_read_orders_updated', handleReadUpdated);
+    window.addEventListener('levant_read_state_synced', handleReadUpdated);
+    return () => {
+      window.removeEventListener('levant_read_orders_updated', handleReadUpdated);
+      window.removeEventListener('levant_read_state_synced', handleReadUpdated);
+    };
   }, []);
 
   const handleMarkItemAsRead = (orderId, tipo = 'nuevo') => {
     if (!orderId) return;
     markOrderAsRead(orderId, tipo);
-    setAlertNotifications((prev) => prev.filter((n) => n.orderId !== orderId));
-    setActiveAlertPill((prev) => (prev?.orderId === orderId ? null : prev));
-    setAlertToasts((prev) => prev.filter((t) => t.orderId !== orderId));
+    setAlertNotifications((prev) =>
+      prev.filter((n) => !(n.orderId === orderId && n.tipo === tipo))
+    );
+    setActiveAlertPill((prev) => (prev?.orderId === orderId && prev?.tipo === tipo ? null : prev));
+    setAlertToasts((prev) =>
+      prev.filter((t) => !(t.orderId === orderId && t.tipo === tipo))
+    );
   };
 
   const handleMarkAllAsRead = () => {
@@ -1551,6 +1552,10 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
           data.forEach(p => {
             const effective = (p.estado === 'entregado' || p.confirmacion_cliente) ? 'entregado' : (p.estado || 'pendiente');
             knownOrdersRef.current.set(p.id, effective);
+            markComercioAlerted(p.id, 'nuevo');
+            if (effective === 'entregado') {
+              markComercioAlerted(p.id, 'entregado');
+            }
           });
           initialLoadedRef.current = true;
         }
@@ -1562,11 +1567,12 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
 
     const triggerNewOrderAlert = (ord) => {
       if (!ord?.id) return;
-      if (isOrderRead(ord.id, 'nuevo')) return;
+      if (isOrderRead(ord.id, 'nuevo') || hasComercioBeenAlerted(ord.id, 'nuevo')) return;
 
       const key = `nuevo-${ord.id}`;
       if (alertedEventsRef.current.has(key)) return;
       alertedEventsRef.current.add(key);
+      markComercioAlerted(ord.id, 'nuevo');
       knownOrdersRef.current.set(ord.id, ord.estado || 'pendiente');
 
       playNewOrderSound();
@@ -1633,11 +1639,12 @@ function DashboardComercio({ session, onSignOut, onGoToProfile }) {
 
     const triggerDeliveredAlert = (ord) => {
       if (!ord?.id) return;
-      if (isOrderRead(ord.id, 'entregado')) return;
+      if (isOrderRead(ord.id, 'entregado') || hasComercioBeenAlerted(ord.id, 'entregado')) return;
 
       const key = `entregado-${ord.id}`;
       if (alertedEventsRef.current.has(key)) return;
       alertedEventsRef.current.add(key);
+      markComercioAlerted(ord.id, 'entregado');
       knownOrdersRef.current.set(ord.id, 'entregado');
 
       playOrderDeliveredSound();
@@ -2373,6 +2380,7 @@ function DashboardRepartidor({ session, onSignOut, onGoToProfile, onGoToPedidos,
   const [refreshing, setRefreshing] = useState(false);
   const [selectedKpi, setSelectedKpi] = useState(null);
   const [repNotifications, setRepNotifications] = useState([]);
+  const [readIdsState, setReadIdsState] = useState(() => getRepartidorReadOrderIds());
   const [showRepNotifCenter, setShowRepNotifCenter] = useState(false);
   const [activeAlertPill, setActiveAlertPill] = useState(null);
   const [filterOrders, setFilterOrders] = useState('activos');
@@ -2424,6 +2432,17 @@ function DashboardRepartidor({ session, onSignOut, onGoToProfile, onGoToPedidos,
     return () => window.removeEventListener('levant_repartidor_alert_event', handleRepAlert);
   }, []);
 
+  // Escuchar cambios de lectura de repartidor (local, otra pestaña o Supabase sync)
+  useEffect(() => {
+    const syncRead = () => setReadIdsState(getRepartidorReadOrderIds());
+    window.addEventListener('levant_repartidor_read_orders_updated', syncRead);
+    window.addEventListener('levant_read_state_synced', syncRead);
+    return () => {
+      window.removeEventListener('levant_repartidor_read_orders_updated', syncRead);
+      window.removeEventListener('levant_read_state_synced', syncRead);
+    };
+  }, []);
+
   // Sincronizar notificaciones de repartidor
   useEffect(() => {
     if (!pedidos || pedidos.length === 0) {
@@ -2432,7 +2451,7 @@ function DashboardRepartidor({ session, onSignOut, onGoToProfile, onGoToPedidos,
       return;
     }
 
-    const readIds = getRepartidorReadOrderIds();
+    const readIds = readIdsState;
     const notifs = [];
 
     pedidos.forEach((p) => {
@@ -2498,18 +2517,20 @@ function DashboardRepartidor({ session, onSignOut, onGoToProfile, onGoToPedidos,
     } else {
       setActiveAlertPill(null);
     }
-  }, [pedidos]);
+  }, [pedidos, readIdsState]);
 
   const handleMarkItemAsRead = (orderId, tipo) => {
     markRepartidorOrderAsRead(orderId, tipo);
+    setReadIdsState(getRepartidorReadOrderIds());
     setRepNotifications((prev) =>
       prev.map((n) => (n.orderId === orderId && n.tipo === tipo ? { ...n, unread: false } : n))
     );
-    setActiveAlertPill((prev) => (prev?.orderId === orderId ? null : prev));
+    setActiveAlertPill((prev) => (prev?.orderId === orderId && prev?.tipo === tipo ? null : prev));
   };
 
   const handleMarkAllAsRead = () => {
     markAllRepartidorOrdersAsRead(repNotifications);
+    setReadIdsState(getRepartidorReadOrderIds());
     setRepNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
     setActiveAlertPill(null);
   };

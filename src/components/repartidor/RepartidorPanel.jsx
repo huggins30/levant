@@ -174,10 +174,9 @@ export default function RepartidorPanel({ session, initialTab = 'pedidos' }) {
     }
   }, [fetchPedidosAsignados, fetchHistorial, repData, activeTab]);
 
-  // Sincronizar notificaciones y banner de alertas a partir de pedidos
+  // Sincronizar notificaciones y banner de alertas a partir de pedidos y estado leído
   useEffect(() => {
-    const readIds = getRepartidorReadOrderIds();
-    setReadOrderKeys(readIds);
+    const readIds = readOrderKeys;
 
     if (!pedidosAsignados || pedidosAsignados.length === 0) {
       setRepNotifications([]);
@@ -239,7 +238,18 @@ export default function RepartidorPanel({ session, initialTab = 'pedidos' }) {
 
     setRepNotifications(notifs);
     setActiveAlertBanner(unreadAssignedOrder);
-  }, [pedidosAsignados]);
+  }, [pedidosAsignados, readOrderKeys]);
+
+  // Escuchar actualizaciones de lectura (local, otra pestaña o sincronización con Supabase)
+  useEffect(() => {
+    const syncRead = () => setReadOrderKeys(getRepartidorReadOrderIds());
+    window.addEventListener('levant_repartidor_read_orders_updated', syncRead);
+    window.addEventListener('levant_read_state_synced', syncRead);
+    return () => {
+      window.removeEventListener('levant_repartidor_read_orders_updated', syncRead);
+      window.removeEventListener('levant_read_state_synced', syncRead);
+    };
+  }, []);
 
   // Manejador para marcar alerta leída
   const handleMarkItemAsRead = (orderId, tipo = 'asignado') => {
@@ -474,6 +484,7 @@ export default function RepartidorPanel({ session, initialTab = 'pedidos' }) {
   const enCamino    = entregas.filter(e => e.estado === 'en_camino').length;
   const ingresos    = entregas.filter(e => e.estado === 'entregado').reduce((s, e) => s + (e.total_usd ?? 0), 0);
   const pedidosActivosCount = pedidosAsignados.filter(p => p.estado !== 'entregado' && p.estado !== 'cancelado').length;
+  const pedidosNoLeidosCount = repNotifications.filter(n => n.unread && n.tipo === 'asignado').length;
 
   // ── JSX ──────────────────────────────────────────────────────
   return (
@@ -596,8 +607,9 @@ export default function RepartidorPanel({ session, initialTab = 'pedidos' }) {
               <span>{label}</span>
               {isPedidos && (
                 <PedidosRealtimeBadge
-                  active={pedidosActivosCount > 0}
-                  count={pedidosActivosCount}
+                  active={pedidosNoLeidosCount > 0}
+                  count={pedidosNoLeidosCount}
+                  variant="counter"
                   className="-top-1 -right-1"
                 />
               )}

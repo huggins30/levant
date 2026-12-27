@@ -18,7 +18,29 @@ import PedidosRealtimeBadge from './components/common/PedidosRealtimeBadge';
 import { usePedidosRealtime } from './hooks/usePedidosRealtime';
 import { initNativeNotifications, clearNativeAppBadge, setNativeAppBadge } from './lib/nativeNotifications';
 import { initPushNotifications, unregisterPushNotifications } from './lib/pushNotifications';
-import { getRepartidorReadOrderIds } from './components/repartidor/RepartidorAlertas';
+import {
+  initReadStateForUser,
+  ensureReadStateSynced,
+  resetReadStateMemory,
+  getScopedReadKeys,
+  isScopedOrderRead,
+  markScopedOrdersAsRead,
+} from './lib/notificacionesLeidas';
+import {
+  getRepartidorReadOrderIds,
+  markRepartidorOrderAsRead,
+  clearRepartidorAlertMemory,
+} from './components/repartidor/RepartidorAlertas';
+import {
+  getReadOrderIds,
+  isOrderRead,
+  markOrderAsRead,
+  clearComercioAlertMemory,
+} from './components/comercio/ComercioAlertas';
+import {
+  getClientReadOrderIds,
+  clearClientAlertMemory,
+} from './components/cliente/ClienteAlertas';
 
 import {
   LayoutDashboard,
@@ -78,6 +100,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [globalOrderToast, setGlobalOrderToast] = useState(null);
+  const [comercioId, setComercioId] = useState(null);
 
   const handleIncomingNewOrder = useCallback((orderData) => {
     const shortId = orderData?.id ? orderData.id.slice(0, 8) : '--------';
@@ -94,7 +117,20 @@ export default function App() {
     }, 12000);
   }, []);
 
-  // ── Alerta en tiempo real para nuevos pedidos (Supabase Realtime) ──
+  const shouldAlertGlobalOrder = useCallback((orderData) => {
+    if (!orderData?.id || !perfil?.rol) return false;
+    if (perfil.rol === 'admin') {
+      return !isScopedOrderRead('admin', orderData.id);
+    }
+    if (perfil.rol === 'comercio') {
+      if (!comercioId || orderData.comercio_id !== comercioId) return false;
+      return !isOrderRead(orderData.id, 'nuevo');
+    }
+    return false;
+  }, [perfil?.rol, comercioId]);
+
+  // ── Alerta en tiempo real para nuevos pedidos (solo admin y comercio propio) ──
+  // Repartidor y Cliente gestionan sus alertas filtradas y sin duplicados en RepartidorAlertas / ClienteAlertas.
   const {
     hasNewOrder,
     newOrdersCount,
@@ -102,19 +138,22 @@ export default function App() {
     setHasNewOrder,
     setNewOrdersCount,
   } = usePedidosRealtime({
-    enabled: !!session?.user,
+    enabled: Boolean(session?.user && (perfil?.rol === 'admin' || (perfil?.rol === 'comercio' && comercioId))),
     table: 'pedidos_entregas',
+    filter: perfil?.rol === 'comercio' && comercioId ? `comercio_id=eq.${comercioId}` : undefined,
     playSound: true,
+    shouldAlert: shouldAlertGlobalOrder,
     onNewOrder: handleIncomingNewOrder,
   });
 
-  // ── Sincronizar contador real de pedidos no abiertos (estilo WhatsApp) ──
+  // ── Sincronizar contador real de pedidos NO LEÍDOS (estilo WhatsApp) ──
   const syncUnreadOrdersCount = useCallback(async () => {
     const uid = session?.user?.id;
     const currentRol = perfil?.rol;
     if (!uid || !currentRol) return;
 
     try {
+      await ensureReadStateSynced();
       let unreadCount = 0;
 
       if (currentRol === 'repartidor') {
@@ -137,26 +176,50 @@ export default function App() {
           ).length;
         }
       } else if (currentRol === 'comercio') {
-        const { data: com } = await supabase
-          .from('comercios_datos')
-          .select('id')
-          .eq('profile_id', uid)
-          .maybeSingle();
+        let targetComId = comercioId;
+        if (!targetComId) {
+          const { data: com } = await supabase
+            .from('comercios_datos')
+            .select('id')
+            .eq('profile_id', uid)
+            .maybeSingle();
+          targetComId = com?.id || null;
+          if (targetComId) setComercioId(targetComId);
+        }
 
-        if (com?.id) {
-          const { count } = await supabase
+        if (targetComId) {
+          const { data: pendingOrders } = await supabase
             .from('pedidos_entregas')
-            .select('id', { count: 'exact', head: true })
-            .eq('comercio_id', com.id)
+            .select('id, estado')
+            .eq('comercio_id', targetComId)
             .in('estado', ['pendiente', 'confirmado']);
-          unreadCount = count ?? 0;
+
+          const readIds = getReadOrderIds();
+          unreadCount = (pendingOrders ?? []).filter((p) => !readIds.has(p.id)).length;
         }
       } else if (currentRol === 'admin') {
-        const { count } = await supabase
+        const { data: pendingOrders } = await supabase
           .from('pedidos_entregas')
-          .select('id', { count: 'exact', head: true })
+          .select('id, estado')
           .eq('estado', 'pendiente');
-        unreadCount = count ?? 0;
+
+        const adminReadIds = getScopedReadKeys('admin');
+        unreadCount = (pendingOrders ?? []).filter((p) => !adminReadIds.has(p.id)).length;
+      } else if (currentRol === 'cliente') {
+        const { data: clientOrders } = await supabase
+          .from('pedidos_entregas')
+          .select('id, estado, repartidor_id')
+          .eq('cliente_id', uid)
+          .neq('estado', 'cancelado')
+          .order('created_at', { ascending: false })
+          .limit(20);
+
+        const clientReadIds = getClientReadOrderIds();
+        (clientOrders ?? []).forEach((p) => {
+          if (p.repartidor_id && !clientReadIds.has(`${p.id}-repartidor`)) unreadCount += 1;
+          if (p.estado === 'en_camino' && !clientReadIds.has(`${p.id}-en_camino`)) unreadCount += 1;
+          if (p.estado === 'entregado' && !clientReadIds.has(`${p.id}-entregado`)) unreadCount += 1;
+        });
       }
 
       setNewOrdersCount(unreadCount);
@@ -165,7 +228,7 @@ export default function App() {
     } catch (err) {
       console.warn('[App] Error sincronizando contador de pedidos no leídos:', err);
     }
-  }, [session?.user?.id, perfil?.rol, setHasNewOrder, setNewOrdersCount]);
+  }, [session?.user?.id, perfil?.rol, comercioId, setHasNewOrder, setNewOrdersCount]);
 
   useEffect(() => {
     if (!session?.user?.id || !perfil?.rol) return;
@@ -173,17 +236,29 @@ export default function App() {
 
     const onSyncEvent = () => syncUnreadOrdersCount();
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') syncUnreadOrdersCount();
+      if (document.visibilityState === 'visible') {
+        initReadStateForUser(session.user.id, true).finally(() => syncUnreadOrdersCount());
+      }
     };
 
     window.addEventListener('levant_repartidor_read_orders_updated', onSyncEvent);
+    window.addEventListener('levant_read_orders_updated', onSyncEvent);
+    window.addEventListener('levant_client_read_orders_updated', onSyncEvent);
+    window.addEventListener('levant_admin_read_orders_updated', onSyncEvent);
+    window.addEventListener('levant_read_state_synced', onSyncEvent);
     window.addEventListener('levant_repartidor_alert_event', onSyncEvent);
+    window.addEventListener('levant_repartidor_asignado', onSyncEvent);
     window.addEventListener('levant_nuevo_pedido_global', onSyncEvent);
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       window.removeEventListener('levant_repartidor_read_orders_updated', onSyncEvent);
+      window.removeEventListener('levant_read_orders_updated', onSyncEvent);
+      window.removeEventListener('levant_client_read_orders_updated', onSyncEvent);
+      window.removeEventListener('levant_admin_read_orders_updated', onSyncEvent);
+      window.removeEventListener('levant_read_state_synced', onSyncEvent);
       window.removeEventListener('levant_repartidor_alert_event', onSyncEvent);
+      window.removeEventListener('levant_repartidor_asignado', onSyncEvent);
       window.removeEventListener('levant_nuevo_pedido_global', onSyncEvent);
       document.removeEventListener('visibilitychange', onVisibility);
     };
@@ -202,13 +277,8 @@ export default function App() {
     setTab(tabId);
     const currentRol = perfil?.rol ?? 'cliente';
     if (isOrderTabForRole(tabId, currentRol)) {
-      if (currentRol === 'repartidor') {
-        // Para repartidor, mantener el conteo de pedidos no abiertos hasta que los abra
-        syncUnreadOrdersCount();
-      } else {
-        resetNotification();
-        clearNativeAppBadge();
-      }
+      // Mantener siempre el conteo real de notificaciones no leídas hasta que se abran/lean
+      syncUnreadOrdersCount();
     }
   };
 
@@ -225,8 +295,12 @@ export default function App() {
   const handleViewIncomingOrder = (orderId) => {
     const currentRol = perfil?.rol ?? 'cliente';
     setGlobalOrderToast(null);
-    resetNotification();
-    clearNativeAppBadge();
+    if (orderId) {
+      if (currentRol === 'repartidor') markRepartidorOrderAsRead(orderId, 'asignado');
+      else if (currentRol === 'comercio') markOrderAsRead(orderId, 'nuevo');
+      else if (currentRol === 'admin') markScopedOrdersAsRead('admin', [orderId], { orderId });
+    }
+    syncUnreadOrdersCount();
     if (currentRol === 'repartidor') {
       handleSelectTab('pedidos');
     } else if (currentRol === 'comercio' || currentRol === 'admin') {
@@ -238,6 +312,14 @@ export default function App() {
 
   const handleSignOut = async () => {
     await unregisterPushNotifications();
+    resetReadStateMemory();
+    clearRepartidorAlertMemory();
+    clearComercioAlertMemory();
+    clearClientAlertMemory();
+    setComercioId(null);
+    setGlobalOrderToast(null);
+    resetNotification();
+    clearNativeAppBadge();
     await supabase.auth.signOut();
   };
 
@@ -282,6 +364,11 @@ export default function App() {
       setSession(s);
       if (!s) {
         setPerfil(null);
+        setComercioId(null);
+        resetReadStateMemory();
+        clearRepartidorAlertMemory();
+        clearComercioAlertMemory();
+        clearClientAlertMemory();
       }
     });
 
@@ -292,9 +379,10 @@ export default function App() {
     };
   }, []);
 
-  // ── Cargar rol del usuario ──────────────────────────────────────
+  // ── Cargar rol y sincronizar notificaciones leídas del usuario ──
   useEffect(() => {
     if (!session?.user) return;
+    initReadStateForUser(session.user.id);
     try {
       localStorage.removeItem(`levant_rol_view_${session.user.id}`);
     } catch (_) {}
@@ -377,8 +465,17 @@ export default function App() {
                   <button
                     type="button"
                     className="ca-toast-close"
-                    onClick={() => setGlobalOrderToast(null)}
-                    title="Cerrar alerta"
+                    onClick={() => {
+                      const idToRead = globalOrderToast.id;
+                      const currentRol = perfil?.rol ?? 'cliente';
+                      if (idToRead) {
+                        if (currentRol === 'repartidor') markRepartidorOrderAsRead(idToRead, 'asignado');
+                        else if (currentRol === 'comercio') markOrderAsRead(idToRead, 'nuevo');
+                        else if (currentRol === 'admin') markScopedOrdersAsRead('admin', [idToRead], { orderId: idToRead });
+                      }
+                      setGlobalOrderToast(null);
+                    }}
+                    title="Cerrar y marcar como leída"
                   >
                     ✕
                   </button>

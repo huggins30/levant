@@ -6,12 +6,21 @@ import {
   testSound,
   requestDesktopNotificationPermission
 } from './comercioAlertSound';
+import {
+  getScopedReadKeys,
+  isScopedOrderRead,
+  markScopedOrdersAsRead,
+} from '../../lib/notificacionesLeidas';
 import './ComercioAlertas.css';
 
 /**
  * ── Gestión centralizada de pedidos leídos y alertados para Comercio ──
  */
 const alertedComercioInMemory = new Set();
+
+export function clearComercioAlertMemory() {
+  alertedComercioInMemory.clear();
+}
 
 export function hasComercioBeenAlerted(orderId, tipo = 'nuevo') {
   if (!orderId) return true;
@@ -48,53 +57,34 @@ export function markComercioAlerted(orderId, tipo = 'nuevo') {
 }
 
 export function getReadOrderIds() {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = localStorage.getItem('levant_read_order_ids');
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set();
-  }
+  return getScopedReadKeys('comercio');
 }
 
 export function isOrderRead(orderId, tipo = 'nuevo') {
   if (!orderId) return true;
-  const readIds = getReadOrderIds();
   const key = tipo === 'entregado' ? `${orderId}-entregado` : orderId;
-  return readIds.has(key);
+  return isScopedOrderRead('comercio', key);
 }
 
 export function markOrderAsRead(orderId, tipo = 'nuevo') {
-  if (!orderId || typeof window === 'undefined') return;
-  try {
-    const readIds = getReadOrderIds();
-    const key = tipo === 'entregado' ? `${orderId}-entregado` : orderId;
-    readIds.add(key);
-    if (tipo === 'nuevo') readIds.add(orderId);
-    localStorage.setItem('levant_read_order_ids', JSON.stringify([...readIds]));
-    markComercioAlerted(orderId, tipo);
-    window.dispatchEvent(new CustomEvent('levant_read_orders_updated', { detail: { orderId, tipo } }));
-  } catch (err) {
-    console.warn('Error al guardar pedido como leído:', err);
-  }
+  if (!orderId) return;
+  const key = tipo === 'entregado' ? `${orderId}-entregado` : orderId;
+  markComercioAlerted(orderId, tipo);
+  markScopedOrdersAsRead('comercio', [key], { orderId, tipo });
 }
 
 export function markAllOrdersAsRead(notifications = []) {
-  if (typeof window === 'undefined') return;
-  try {
-    const readIds = getReadOrderIds();
-    notifications.forEach((n) => {
-      if (n.orderId) {
-        const t = n.tipo || 'nuevo';
-        readIds.add(n.orderId);
-        if (t === 'entregado') readIds.add(`${n.orderId}-entregado`);
-        markComercioAlerted(n.orderId, t);
-      }
-    });
-    localStorage.setItem('levant_read_order_ids', JSON.stringify([...readIds]));
-    window.dispatchEvent(new CustomEvent('levant_read_orders_updated'));
-  } catch (err) {
-    console.warn('Error al marcar todas las órdenes como leídas:', err);
+  const keys = [];
+  notifications.forEach((n) => {
+    if (n.orderId) {
+      const t = n.tipo || 'nuevo';
+      const key = t === 'entregado' ? `${n.orderId}-entregado` : n.orderId;
+      keys.push(key);
+      markComercioAlerted(n.orderId, t);
+    }
+  });
+  if (keys.length > 0) {
+    markScopedOrdersAsRead('comercio', keys, { all: true });
   }
 }
 

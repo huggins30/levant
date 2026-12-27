@@ -339,35 +339,12 @@ export default function ComercioPanel({ session }) {
 
   // ── Alertas en Tiempo Real para Comercio (Pedidos hechos & entregados) ──
   const [alertToasts, setAlertToasts] = useState([]);
-  const [alertNotifications, setAlertNotifications] = useState(() => {
-    try {
-      const saved = localStorage.getItem('levant_comercio_notifs');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [alertNotifications, setAlertNotifications] = useState([]);
+  const [readIdsVersion, setReadIdsVersion] = useState(0);
   const [showNotifCenter, setShowNotifCenter] = useState(false);
   const knownOrdersRef = useRef(new Map());
   const initialLoadedRef = useRef(false);
   const autoAssigningSetRef = useRef(new Set());
-  const alertedEventsRef = useRef(new Set((() => {
-    try {
-      const raw = sessionStorage.getItem('levant_comercio_alerted_keys');
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  })()));
-
-  // Guardar notificaciones en localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem('levant_comercio_notifs', JSON.stringify(alertNotifications.slice(0, 50)));
-    } catch {
-      // Ignorar errores de almacenamiento
-    }
-  }, [alertNotifications]);
 
   // ── Cargar perfil ───────────────────────────────────────────────
   useEffect(() => {
@@ -772,8 +749,12 @@ export default function ComercioPanel({ session }) {
   const handleMarkItemAsRead = useCallback((orderId, tipo = 'nuevo') => {
     if (!orderId) return;
     markOrderAsRead(orderId, tipo);
-    setAlertNotifications((prev) => prev.filter((n) => n.orderId !== orderId));
-    setAlertToasts((prev) => prev.filter((t) => t.orderId !== orderId));
+    setAlertNotifications((prev) =>
+      prev.filter((n) => !(n.orderId === orderId && n.tipo === tipo))
+    );
+    setAlertToasts((prev) =>
+      prev.filter((t) => !(t.orderId === orderId && t.tipo === tipo))
+    );
   }, []);
 
   const handleMarkAllAsRead = useCallback(() => {
@@ -843,11 +824,12 @@ export default function ComercioPanel({ session }) {
     });
 
     setAlertNotifications(notifs);
-  }, [gPedidos]);
+  }, [gPedidos, readIdsVersion]);
 
-  // ── Escuchar cambios de lectura de alertas en tiempo real ────────
+  // ── Escuchar cambios de lectura y sincronización con Supabase ────────
   useEffect(() => {
     const handleReadUpdated = () => {
+      setReadIdsVersion((v) => v + 1);
       const readIds = getReadOrderIds();
       setAlertNotifications((prev) =>
         prev.filter((n) => {
@@ -864,7 +846,11 @@ export default function ComercioPanel({ session }) {
     };
 
     window.addEventListener('levant_read_orders_updated', handleReadUpdated);
-    return () => window.removeEventListener('levant_read_orders_updated', handleReadUpdated);
+    window.addEventListener('levant_read_state_synced', handleReadUpdated);
+    return () => {
+      window.removeEventListener('levant_read_orders_updated', handleReadUpdated);
+      window.removeEventListener('levant_read_state_synced', handleReadUpdated);
+    };
   }, []);
 
   // ── Auto-asignación SILENCIOSA (sin confirm) al registrar pago ───
@@ -1420,12 +1406,9 @@ export default function ComercioPanel({ session }) {
             ['ventas', '💰 Ventas'],
           ].map(([id, label]) => {
             const isPedidos = id === 'pedidos';
-            const pedidosPendientesCount = gPedidos.filter(
-              (p) => p.estado === 'pendiente' || p.estado === 'confirmado'
-            ).length;
-            const tieneAlertasNuevas = alertNotifications.some(
+            const pedidosNoLeidosCount = alertNotifications.filter(
               (n) => n.tipo === 'nuevo' && n.unread
-            );
+            ).length;
 
             return (
               <button
@@ -1439,8 +1422,9 @@ export default function ComercioPanel({ session }) {
                 <span>{label}</span>
                 {isPedidos && (
                   <PedidosRealtimeBadge
-                    active={pedidosPendientesCount > 0 || tieneAlertasNuevas}
-                    count={pedidosPendientesCount}
+                    active={pedidosNoLeidosCount > 0}
+                    count={pedidosNoLeidosCount}
+                    variant="counter"
                     className="-top-1 -right-1"
                   />
                 )}

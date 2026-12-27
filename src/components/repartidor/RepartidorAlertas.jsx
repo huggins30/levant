@@ -10,6 +10,12 @@ import {
   setRepartidorSoundEnabled
 } from './repartidorAlertSound';
 import { sendNativeNotification } from '../../lib/nativeNotifications';
+import {
+  getScopedReadKeys,
+  isScopedOrderRead,
+  markScopedOrdersAsRead,
+  ensureReadStateSynced,
+} from '../../lib/notificacionesLeidas';
 import '../comercio/ComercioAlertas.css';
 import './RepartidorAlertas.css';
 
@@ -17,6 +23,10 @@ import './RepartidorAlertas.css';
  * ── Gestión centralizada de pedidos leídos y alertados por el Repartidor ──────────
  */
 const alertedInMemory = new Set();
+
+export function clearRepartidorAlertMemory() {
+  alertedInMemory.clear();
+}
 
 export function hasRepartidorBeenAlerted(orderId, tipo = 'asignado') {
   if (!orderId) return true;
@@ -53,50 +63,31 @@ export function markRepartidorAlerted(orderId, tipo = 'asignado') {
 }
 
 export function getRepartidorReadOrderIds() {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = localStorage.getItem('levant_repartidor_read_order_ids');
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch {
-    return new Set();
-  }
+  return getScopedReadKeys('repartidor');
 }
 
 export function isRepartidorOrderRead(orderId, tipo = 'asignado') {
   if (!orderId) return true;
-  const readIds = getRepartidorReadOrderIds();
-  const key = `${orderId}-${tipo}`;
-  return readIds.has(key);
+  return isScopedOrderRead('repartidor', `${orderId}-${tipo}`);
 }
 
 export function markRepartidorOrderAsRead(orderId, tipo = 'asignado') {
-  if (!orderId || typeof window === 'undefined') return;
-  try {
-    const readIds = getRepartidorReadOrderIds();
-    readIds.add(`${orderId}-${tipo}`);
-    localStorage.setItem('levant_repartidor_read_order_ids', JSON.stringify([...readIds]));
-    markRepartidorAlerted(orderId, tipo);
-    window.dispatchEvent(new CustomEvent('levant_repartidor_read_orders_updated', { detail: { orderId, tipo } }));
-  } catch (err) {
-    console.warn('Error al guardar alerta de repartidor como leída:', err);
-  }
+  if (!orderId) return;
+  markRepartidorAlerted(orderId, tipo);
+  markScopedOrdersAsRead('repartidor', [`${orderId}-${tipo}`], { orderId, tipo });
 }
 
 export function markAllRepartidorOrdersAsRead(notifications = []) {
-  if (typeof window === 'undefined') return;
-  try {
-    const readIds = getRepartidorReadOrderIds();
-    notifications.forEach((n) => {
-      if (n.orderId) {
-        const t = n.tipo || 'asignado';
-        readIds.add(`${n.orderId}-${t}`);
-        markRepartidorAlerted(n.orderId, t);
-      }
-    });
-    localStorage.setItem('levant_repartidor_read_order_ids', JSON.stringify([...readIds]));
-    window.dispatchEvent(new CustomEvent('levant_repartidor_read_orders_updated'));
-  } catch (err) {
-    console.warn('Error al marcar todas las alertas de repartidor como leídas:', err);
+  const keys = [];
+  notifications.forEach((n) => {
+    if (n.orderId) {
+      const t = n.tipo || 'asignado';
+      keys.push(`${n.orderId}-${t}`);
+      markRepartidorAlerted(n.orderId, t);
+    }
+  });
+  if (keys.length > 0) {
+    markScopedOrdersAsRead('repartidor', keys, { all: true });
   }
 }
 
@@ -148,8 +139,11 @@ export function RepartidorAlertToasts({ toasts, onDismiss, onGoToPedidos, onGoTo
                   <button
                     type="button"
                     className="ra-toast-close"
-                    onClick={() => onDismiss(toast.id)}
-                    title="Cerrar alerta"
+                    onClick={() => {
+                      markRepartidorOrderAsRead(toast.orderId, toast.tipo || 'asignado');
+                      onDismiss(toast.id);
+                    }}
+                    title="Cerrar y marcar como leída"
                     aria-label="Cerrar alerta"
                   >
                     ✕
@@ -174,6 +168,7 @@ export function RepartidorAlertToasts({ toasts, onDismiss, onGoToPedidos, onGoTo
                     type="button"
                     className="ra-toast-btn-primary"
                     onClick={() => {
+                      markRepartidorOrderAsRead(toast.orderId, toast.tipo || 'asignado');
                       onDismiss(toast.id);
                       if (isVal) {
                         onGoToHistorial?.();
@@ -187,7 +182,10 @@ export function RepartidorAlertToasts({ toasts, onDismiss, onGoToPedidos, onGoTo
                   <button
                     type="button"
                     className="ra-toast-btn-secondary"
-                    onClick={() => onDismiss(toast.id)}
+                    onClick={() => {
+                      markRepartidorOrderAsRead(toast.orderId, toast.tipo || 'asignado');
+                      onDismiss(toast.id);
+                    }}
                   >
                     Entendido
                   </button>
@@ -710,7 +708,8 @@ export default function RepartidorAlertas({ session, rol, onGoToPedidos, onGoToH
           }
         }
 
-        // 3. Carga inicial de órdenes para alimentar estado conocido
+        // 3. Carga inicial de órdenes: sincronizar estado leído desde Supabase primero
+        await ensureReadStateSynced();
         const { data: initialOrders } = await supabase
           .from('pedidos_entregas')
           .select(`
@@ -721,7 +720,7 @@ export default function RepartidorAlertas({ session, rol, onGoToPedidos, onGoToH
           .eq('repartidor_id', rep.id)
           .neq('estado', 'cancelado')
           .order('created_at', { ascending: false })
-          .limit(20);
+          .limit(50);
 
         if (!isMounted) return;
 
@@ -732,20 +731,12 @@ export default function RepartidorAlertas({ session, rol, onGoToPedidos, onGoToH
               valoracion: o.valoracion,
             });
 
-            // Si ya fue leído en localStorage o ya fue finalizado, marcarlo como alertado
-            if (isRepartidorOrderRead(o.id, 'asignado') || o.estado === 'entregado') {
-              markRepartidorAlerted(o.id, 'asignado');
-            } else {
-              // Es un pedido asignado activo y no leído: si no se ha alertado aún en esta sesión, disparar alerta
-              if (!hasRepartidorBeenAlerted(o.id, 'asignado')) {
-                triggerAsignadoAlert(o.id, o);
-              }
-            }
-
+            // Marcar los pedidos pre-existentes como ya alertados al abrir sesión
+            // para evitar ráfagas de sonidos/toasts repetidos en Web y APK.
+            // (Los que sigan sin leer seguirán visibles en la campana/badge hasta que los abra.)
+            markRepartidorAlerted(o.id, 'asignado');
             if (o.valoracion) {
-              if (isRepartidorOrderRead(o.id, 'valoracion')) {
-                markRepartidorAlerted(o.id, 'valoracion');
-              }
+              markRepartidorAlerted(o.id, 'valoracion');
             }
           });
         }

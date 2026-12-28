@@ -11,6 +11,7 @@ export default function VerificacionComprobante({
   ocrResult = null,
   validation = null,
   error = null,
+  autoFilledFields = [],
   onApplyDetected = null,
   onRetry = null,
 }) {
@@ -60,7 +61,9 @@ export default function VerificacionComprobante({
   const status = validation?.status || 'warning';
   const statusIcon = status === 'valid' ? '✅' : status === 'warning' ? '⚠️' : '❌';
   const hasDetected = Boolean(
-    ocrResult && !ocrResult.skipped && (ocrResult.referencia || ocrResult.montoBs || ocrResult.montoUsd || ocrResult.bancosDetectados?.length)
+    ocrResult &&
+      !ocrResult.skipped &&
+      (ocrResult.referencia || ocrResult.montoBs || ocrResult.montoUsd)
   );
 
   return (
@@ -75,10 +78,17 @@ export default function VerificacionComprobante({
         </div>
         {onApplyDetected && hasDetected && (
           <button type="button" className="vc-apply-btn" onClick={onApplyDetected}>
-            Auto-llenar
+            Volver a aplicar
           </button>
         )}
       </div>
+
+      {/* Confirmación de campos asignados automáticamente al formulario */}
+      {autoFilledFields?.length > 0 && (
+        <div className="vc-autofilled-note">
+          ✓ Asignado al formulario: <strong>{autoFilledFields.join(', ')}</strong>
+        </div>
+      )}
 
       {/* Resumen compacto de datos extraídos */}
       {hasDetected && (
@@ -91,9 +101,6 @@ export default function VerificacionComprobante({
           )}
           {ocrResult.montoUsd !== null && ocrResult.montoUsd !== undefined && (
             <span className="vc-chip">USD <strong>${ocrResult.montoUsd.toFixed(2)}</strong></span>
-          )}
-          {ocrResult.bancosDetectados?.length > 0 && (
-            <span className="vc-chip">🏦 <strong>{ocrResult.bancosDetectados.join(' / ')}</strong></span>
           )}
           {ocrResult.fecha && (
             <span className="vc-chip">📅 {ocrResult.fecha}</span>

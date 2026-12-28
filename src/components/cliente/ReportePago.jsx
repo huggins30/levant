@@ -42,6 +42,7 @@ export default function ReportePago({ session, pedidoId, onReported }) {
   const [ocrProgress, setOcrProgress]         = useState({ stage: '', progress: 0 });
   const [ocrResult, setOcrResult]             = useState(null);
   const [ocrError, setOcrError]               = useState(null);
+  const [ocrAutoFilled, setOcrAutoFilled]     = useState([]);
 
   const [pedidos, setPedidos]                 = useState([]);
   const [selectedPedidoId, setSelectedPedidoId] = useState(pedidoId || '');
@@ -158,16 +159,32 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     : null;
 
   const applyOcrFields = useCallback((result) => {
-    if (!result || result.skipped) return;
+    if (!result || result.skipped) return [];
+    const filled = [];
+
+    if (result.referencia) filled.push('Referencia');
+    if (result.montoBs !== null && result.montoBs !== undefined) filled.push('Monto en Bs');
+
     setForm((prev) => ({
       ...prev,
-      metodo: result.metodoSugerido || prev.metodo,
       referencia: result.referencia || prev.referencia,
-      monto_bs: result.montoBs ? String(result.montoBs) : prev.monto_bs,
-      monto_usd: !prev.monto_usd && result.montoUsd ? String(result.montoUsd) : prev.monto_usd,
-      banco_origen: result.bancosDetectados?.[0] || prev.banco_origen,
-      banco_destino: result.bancosDetectados?.[1] || prev.banco_destino,
+      monto_bs: (result.montoBs !== null && result.montoBs !== undefined)
+        ? Number(result.montoBs).toFixed(2)
+        : prev.monto_bs,
+      monto_usd: (result.montoUsd !== null && result.montoUsd !== undefined && result.metodoSugerido === 'zelle')
+        ? Number(result.montoUsd).toFixed(2)
+        : (!prev.monto_usd && result.montoUsd ? Number(result.montoUsd).toFixed(2) : prev.monto_usd),
     }));
+
+    setOcrAutoFilled(filled);
+    if (filled.length > 0) {
+      setErrors((prev) => ({
+        ...prev,
+        ...(result.referencia ? { referencia: '' } : {}),
+        ...(result.montoBs ? { monto_bs: '', monto: '' } : {}),
+      }));
+    }
+    return filled;
   }, []);
 
   const runReceiptOcr = useCallback(async (targetFile) => {
@@ -175,22 +192,15 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     setOcrScanning(true);
     setOcrError(null);
     setOcrResult(null);
+    setOcrAutoFilled([]);
     setOcrProgress({ stage: 'Preparando imagen...', progress: 5 });
 
     try {
       const result = await analyzePaymentReceipt(targetFile, (p) => setOcrProgress(p));
       setOcrResult(result);
 
-      if (result && !result.skipped && result.esComprobante) {
-        setForm((prev) => ({
-          ...prev,
-          metodo: result.metodoSugerido || prev.metodo,
-          referencia: prev.referencia.trim() ? prev.referencia : (result.referencia || ''),
-          monto_bs: prev.monto_bs ? prev.monto_bs : (result.montoBs ? String(result.montoBs) : ''),
-          monto_usd: prev.monto_usd ? prev.monto_usd : (result.montoUsd ? String(result.montoUsd) : ''),
-          banco_origen: prev.banco_origen || result.bancosDetectados?.[0] || '',
-          banco_destino: prev.banco_destino || result.bancosDetectados?.[1] || '',
-        }));
+      if (result && !result.skipped) {
+        applyOcrFields(result);
       }
     } catch (err) {
       console.warn('[ReportePago] Error OCR:', err);
@@ -198,7 +208,7 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     } finally {
       setOcrScanning(false);
     }
-  }, []);
+  }, [applyOcrFields]);
 
   const handleFile = (e) => {
     const f = e.target.files?.[0];
@@ -209,6 +219,7 @@ export default function ReportePago({ session, pedidoId, onReported }) {
     setFile(f ?? null);
     setOcrResult(null);
     setOcrError(null);
+    setOcrAutoFilled([]);
     setErrors(prev => ({ ...prev, file: '' }));
     if (f) {
       runReceiptOcr(f);
@@ -316,6 +327,7 @@ export default function ReportePago({ session, pedidoId, onReported }) {
       setFile(null);
       setOcrResult(null);
       setOcrError(null);
+      setOcrAutoFilled([]);
       onReported?.();
     } catch (err) {
       console.error('Error enviando reporte de pago:', err);
@@ -504,6 +516,7 @@ export default function ReportePago({ session, pedidoId, onReported }) {
               ocrResult={ocrResult}
               validation={ocrValidation}
               error={ocrError}
+              autoFilledFields={ocrAutoFilled}
               onApplyDetected={() => applyOcrFields(ocrResult)}
               onRetry={() => file && runReceiptOcr(file)}
             />

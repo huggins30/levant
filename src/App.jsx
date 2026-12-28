@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from './lib/supabase';
 
 // ── Módulos por rol ──────────────────────────────────────────────
@@ -101,6 +101,7 @@ export default function App() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [globalOrderToast, setGlobalOrderToast] = useState(null);
   const [comercioId, setComercioId] = useState(null);
+  const initializedTabForUserRef = useRef(null);
 
   const handleIncomingNewOrder = useCallback((orderData) => {
     const shortId = orderData?.id ? orderData.id.slice(0, 8) : '--------';
@@ -361,10 +362,17 @@ export default function App() {
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_e, s) => {
       if (!isMounted) return;
-      setSession(s);
+      setSession((prev) => {
+        // Evitar re-renders innecesarios al restaurar foco / refrescar token para el mismo usuario
+        if (prev?.user?.id && s?.user?.id && prev.user.id === s.user.id && prev.access_token === s.access_token) {
+          return prev;
+        }
+        return s;
+      });
       if (!s) {
         setPerfil(null);
         setComercioId(null);
+        initializedTabForUserRef.current = null;
         resetReadStateMemory();
         clearRepartidorAlertMemory();
         clearComercioAlertMemory();
@@ -380,16 +388,17 @@ export default function App() {
   }, []);
 
   // ── Cargar rol y sincronizar notificaciones leídas del usuario ──
+  const sessionUserId = session?.user?.id || null;
   useEffect(() => {
-    if (!session?.user) return;
-    initReadStateForUser(session.user.id);
+    if (!sessionUserId) return;
+    initReadStateForUser(sessionUserId);
     try {
-      localStorage.removeItem(`levant_rol_view_${session.user.id}`);
+      localStorage.removeItem(`levant_rol_view_${sessionUserId}`);
     } catch (_) {}
     supabase
       .from('profiles')
       .select('*')
-      .eq('id', session.user.id)
+      .eq('id', sessionUserId)
       .single()
       .then(({ data, error }) => {
         if (error) {
@@ -401,11 +410,14 @@ export default function App() {
           return;
         }
         setPerfil(data);
-        const userRol = data?.rol ?? 'cliente';
-        // Admin siempre arranca en 'panel'
-        setTab(userRol === 'admin' ? 'panel' : (ROL_TABS[userRol]?.[0]?.id ?? 'dashboard'));
+        // Fijar la pestaña inicial SOLO una vez por sesión de usuario para no cerrar modales al minimizar/volver
+        if (initializedTabForUserRef.current !== sessionUserId) {
+          initializedTabForUserRef.current = sessionUserId;
+          const userRol = data?.rol ?? 'cliente';
+          setTab(userRol === 'admin' ? 'panel' : (ROL_TABS[userRol]?.[0]?.id ?? 'dashboard'));
+        }
       });
-  }, [session]);
+  }, [sessionUserId]);
 
   // ── Loaders ─────────────────────────────────────────────────────
   if (loadingAuth) return (

@@ -7,22 +7,22 @@
  */
 
 export const BANCOS_INFO = [
-  { name: 'Banco de Venezuela', code: '0102', aliases: ['banco de venezuela', 'bdv', 'venezuela', 'pagomovilbdv', 'clave movil'] },
-  { name: 'Banesco',            code: '0134', aliases: ['banesco', 'banescomovil'] },
-  { name: 'Mercantil',          code: '0105', aliases: ['mercantil', 'tpago'] },
-  { name: 'BBVA Provincial',    code: '0108', aliases: ['bbva provincial', 'provincial', 'bbva', 'dinero rapido'] },
-  { name: 'Bicentenario',       code: '0175', aliases: ['bicentenario', 'banco bicentenario'] },
+  { name: 'Banco de Venezuela', code: '0102', aliases: ['banco de venezuela', 'bdvenlinea', 'bdvdigital', 'pagomovilbdv', 'clave movil', 'bdv', 'venezuela'] },
+  { name: 'Banesco',            code: '0134', aliases: ['banescomovil', 'banesco pago movil', 'banesco'] },
+  { name: 'Mercantil',          code: '0105', aliases: ['mercantil', 'tpago', 't-pago'] },
+  { name: 'BBVA Provincial',    code: '0108', aliases: ['bbva provincial', 'provincial', 'dinero rapido', 'dinerorapido', 'bbva'] },
+  { name: 'Bicentenario',       code: '0175', aliases: ['banco bicentenario', 'bicentenario'] },
   { name: 'BNC',                code: '0191', aliases: ['banco nacional de credito', 'nacional de credito', 'bnc'] },
-  { name: 'Banco Exterior',     code: '0115', aliases: ['banco exterior', 'exterior'] },
+  { name: 'Banco Exterior',     code: '0115', aliases: ['banco exterior', 'exterior', 'nexo'] },
   { name: 'Sofitasa',           code: '0137', aliases: ['sofitasa'] },
   { name: 'Fondo Común',        code: '0151', aliases: ['fondo comun', 'bfc'] },
   { name: 'Banplus',            code: '0174', aliases: ['banplus'] },
   { name: '100% Banco',         code: '0156', aliases: ['100% banco', '100%banco', '100 banco', 'cien por ciento'] },
   { name: 'Bancamiga',          code: '0172', aliases: ['bancamiga'] },
-  { name: 'Bancaribe',          code: '0114', aliases: ['bancaribe', 'mi pago bancaribe'] },
+  { name: 'Bancaribe',          code: '0114', aliases: ['mi pago bancaribe', 'bancaribe'] },
   { name: 'Plaza Bank',         code: '0138', aliases: ['banco plaza', 'plaza bank', 'plaza'] },
   { name: 'Del Sur',            code: '0157', aliases: ['del sur', 'delsur'] },
-  { name: 'BOD',                code: '0116', aliases: ['bod', 'banco occidental'] },
+  { name: 'BOD',                code: '0116', aliases: ['banco occidental de descuento', 'banco occidental', 'b.o.d', 'bod'] },
   { name: 'Bancrecer',          code: '0168', aliases: ['bancrecer'] },
   { name: 'Banfanb',            code: '0177', aliases: ['banfanb'] },
 ];
@@ -199,6 +199,67 @@ async function preprocessImageForOcr(file) {
   });
 }
 
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Busca menciones de bancos en una línea o bloque de texto normalizado.
+ * Usa límites de palabra para evitar falsos positivos en alias cortos (ej. 'bod', 'bnc').
+ */
+function findBanksInNormalizedText(text) {
+  const sanitized = (text || '')
+    .replace(/republica\s+bolivariana\s+de\s+venezuela/g, ' ');
+  const matches = [];
+
+  BANCOS_INFO.forEach((b) => {
+    // 1. Buscar por código SUDEBAN de 4 dígitos (tolerando O↔0, I/l↔1)
+    const fuzzyCode = b.code
+      .split('')
+      .map((ch) => (ch === '0' ? '[0o]' : ch === '1' ? '[1il]' : ch))
+      .join('');
+    const codeRegex = new RegExp(`(?<!\\d)${fuzzyCode}(?!\\d)`, 'gi');
+    let cm;
+    while ((cm = codeRegex.exec(sanitized)) !== null) {
+      matches.push({ name: b.name, code: b.code, index: cm.index, via: 'code' });
+    }
+
+    // 2. Buscar por nombre / alias
+    b.aliases.forEach((alias) => {
+      const pattern = alias.length <= 4
+        ? new RegExp(`(?:^|[^a-z0-9])${escapeRegex(alias)}(?:$|[^a-z0-9])`, 'gi')
+        : new RegExp(escapeRegex(alias), 'gi');
+      let am;
+      while ((am = pattern.exec(sanitized)) !== null) {
+        matches.push({ name: b.name, code: b.code, index: am.index, via: 'alias' });
+      }
+    });
+  });
+
+  matches.sort((a, b) => a.index - b.index);
+  return matches;
+}
+
+/**
+ * Detecta la lista de menciones colapsando alias/código cercanos de la misma mención
+ * (por ejemplo "0102 - Banco de Venezuela" cuenta como 1 mención, no 2).
+ */
+function collapseNearbyBankMentions(mentions) {
+  const collapsed = [];
+  for (const m of mentions) {
+    const prev = collapsed[collapsed.length - 1];
+    if (prev && prev.name === m.name && Math.abs(m.index - prev.index) < 35) {
+      continue;
+    }
+    collapsed.push(m);
+  }
+  return collapsed;
+}
+
+function isExcludedAmountLine(normLine) {
+  return /comisi[o0]n|fee|\biva\b|\btasa\b|\bbcv\b|saldo\s*(?:actual|disponible|anterior|restante)|tel[e3]fono|celular|c[e3]dula|\brif\b|referenc[il1]a|operaci[o0]n|\bfecha\b|\bhora\b|n[°º]?\s*cuenta|cuenta\s*(?:origen|destino)/i.test(normLine);
+}
+
 /**
  * Extrae campos estructurados del texto leído por OCR.
  */
@@ -206,68 +267,148 @@ export function extractPaymentFields(rawText = '') {
   const cleanText = rawText.replace(/\r/g, '\n');
   const norm = stripAccents(cleanText);
   const compactNorm = norm.replace(/\s+/g, ' ');
+  const rawLines = cleanText.split('\n').map((l) => l.trim()).filter(Boolean);
+  const normLines = rawLines.map((l) => stripAccents(l).replace(/\s+/g, ' ').trim());
 
   // 1. Puntuación de palabras clave de comprobante
   const keywordsFound = RECEIPT_KEYWORDS.filter((kw) => compactNorm.includes(kw));
   const hasFailure = FAILURE_KEYWORDS.some((kw) => compactNorm.includes(kw));
   const hasSuccess = SUCCESS_KEYWORDS.some((kw) => compactNorm.includes(kw));
 
-  // 2. Detectar bancos por nombre/alias o código SUDEBAN de 4 dígitos
-  const bancosDetectados = [];
-  const addedBanks = new Set();
-  BANCOS_INFO.forEach((b) => {
-    const aliasHit = b.aliases.some((a) => compactNorm.includes(a));
-    const codeRegex = new RegExp(`\\b${b.code}\\b`);
-    const codeHit = codeRegex.test(compactNorm);
-    if ((aliasHit || codeHit) && !addedBanks.has(b.name)) {
-      addedBanks.add(b.name);
-      bancosDetectados.push({
-        name: b.name,
-        code: b.code,
-        index: aliasHit
-          ? Math.min(...b.aliases.map((a) => compactNorm.indexOf(a)).filter((i) => i >= 0))
-          : compactNorm.search(codeRegex),
-      });
+  // 2. Detectar bancos: primero por etiqueta (origen / destino), luego por orden de aparición
+  const ORIGIN_LABEL_RE = /(?:banco\s*(?:de\s*)?origen|banco\s*emisor|banco\s*que\s*env[i1]a|enviado\s*desde|cuenta\s*(?:de\s*)?origen|cta\.?\s*origen|desde\s+el\s+banco|banco\s*remitente|\borigen\b|\bemisor\b|\bdesde\b)/i;
+  const DEST_LABEL_RE = /(?:banco\s*(?:de\s*)?destino|banco\s*receptor|banco\s*que\s*recibe|banco\s*beneficiario|cuenta\s*(?:de\s*)?destino|cta\.?\s*destino|hacia\s+el\s+banco|acreditar\s+en|\bdestino\b|\breceptor\b|\bbeneficiario\b|\bhacia\b)/i;
+
+  let bancoOrigen = null;
+  let bancoDestino = null;
+
+  const extractLabeledBank = (lineIdx, labelRe) => {
+    const line = normLines[lineIdx];
+    const match = line.match(labelRe);
+    if (!match) return null;
+    // Revisar primero el texto posterior a la etiqueta en la misma línea
+    const afterLabel = line.slice((match.index || 0) + match[0].length);
+    const sameLineHits = findBanksInNormalizedText(afterLabel);
+    if (sameLineHits.length > 0) return sameLineHits[0].name;
+
+    // Si la etiqueta está sola en la línea, revisar hasta las siguientes 2 líneas
+    for (let offset = 1; offset <= 2 && lineIdx + offset < normLines.length; offset++) {
+      const nextLine = normLines[lineIdx + offset];
+      // Evitar saltar dentro de otra etiqueta opuesta
+      const opposite = labelRe === ORIGIN_LABEL_RE ? DEST_LABEL_RE : ORIGIN_LABEL_RE;
+      if (opposite.test(nextLine)) break;
+      const nextHits = findBanksInNormalizedText(nextLine);
+      if (nextHits.length > 0) return nextHits[0].name;
     }
+    return null;
+  };
+
+  for (let i = 0; i < normLines.length; i++) {
+    const line = normLines[i];
+    if (!bancoOrigen && ORIGIN_LABEL_RE.test(line)) {
+      bancoOrigen = extractLabeledBank(i, ORIGIN_LABEL_RE);
+    }
+    if (!bancoDestino && DEST_LABEL_RE.test(line)) {
+      bancoDestino = extractLabeledBank(i, DEST_LABEL_RE);
+    }
+  }
+
+  const allBankMentions = collapseNearbyBankMentions(findBanksInNormalizedText(compactNorm));
+  const bancosDetectados = [];
+  allBankMentions.forEach((m) => {
+    if (!bancosDetectados.includes(m.name)) bancosDetectados.push(m.name);
   });
-  bancosDetectados.sort((a, b) => a.index - b.index);
+  const bankMentionCount = (name) => allBankMentions.filter((m) => m.name === name).length;
+  const sameBankHint = /mismo\s*banco|entre\s*cuentas|misma\s*entidad|de\s*bdv\s*a\s*bdv/i.test(compactNorm);
+
+  // Resolver banco que envía (origen) y banco que recibe (destino) con los fallbacks correctos
+  if (!bancoOrigen && !bancoDestino) {
+    if (bancosDetectados.length >= 2) {
+      bancoOrigen = bancosDetectados[0];
+      bancoDestino = bancosDetectados[1];
+    } else if (bancosDetectados.length === 1) {
+      bancoOrigen = bancosDetectados[0];
+      if (sameBankHint || bankMentionCount(bancosDetectados[0]) >= 2) {
+        bancoDestino = bancosDetectados[0];
+      }
+    }
+  } else if (bancoDestino && !bancoOrigen) {
+    const other = bancosDetectados.find((b) => b !== bancoDestino);
+    if (other) {
+      bancoOrigen = other;
+    } else if (sameBankHint || bankMentionCount(bancoDestino) >= 2) {
+      bancoOrigen = bancoDestino;
+    }
+  } else if (bancoOrigen && !bancoDestino) {
+    const other = bancosDetectados.find((b) => b !== bancoOrigen);
+    if (other) {
+      bancoDestino = other;
+    } else if (sameBankHint || bankMentionCount(bancoOrigen) >= 2) {
+      bancoDestino = bancoOrigen;
+    }
+  }
 
   // 3. Método de pago sugerido
   let metodoSugerido = null;
   if (compactNorm.includes('zelle')) {
     metodoSugerido = 'zelle';
-  } else if (compactNorm.includes('pago movil') || compactNorm.includes('pagomovil')) {
+  } else if (compactNorm.includes('pago movil') || compactNorm.includes('pagomovil') || compactNorm.includes('tpago') || compactNorm.includes('dinero rapido') || compactNorm.includes('clave movil')) {
     metodoSugerido = 'pago_movil';
   } else if (compactNorm.includes('transferencia')) {
     metodoSugerido = 'transferencia';
   }
 
-  // 4. Extraer referencia (etiquetada primero, luego candidatos numéricos)
+  // 4. Extraer referencia (misma línea o siguiente línea, permitiendo espacios/guiones entre dígitos)
   let referencia = null;
-  const refPatterns = [
-    /(?:nro\.?\s*(?:de\s*)?referencia|numero\s*(?:de\s*)?referencia|referencia|ref\.?|nro\.?\s*(?:de\s*)?operacion|numero\s*(?:de\s*)?operacion|operacion|comprobante\s*nro\.?|confirmation(?:\s*code|\s*#|\s*id)?|memo)\s*[:#\-]?\s*([A-Z0-9]{4,20})/gi,
-  ];
-  for (const regex of refPatterns) {
-    let m;
-    while ((m = regex.exec(norm)) !== null) {
-      const candidate = normalizeAlnum(m[1]);
-      // Ignorar palabras sueltas que no parecen referencia
-      if (candidate.length >= 4 && !/^(EXITOS|APROBA|PROCES|MONTO|BANCO|FECHA|PAGO|CLIENTE)$/.test(candidate)) {
-        referencia = candidate;
+  const BAD_REF_WORDS = /^(EXITOS[OA]?|APROBAD[OA]?|PROCESAD[OA]?|REALIZAD[OA]?|MONTO|BANCO|FECHA|PAGO|CLIENTE|ORIGIN|ORIGEN|DESTINO|COMPROBANTE|OPERACION|REFERENCIA|NUMERO|USD|VES|BS|BOLIVARES)$/;
+  const REF_LABEL_RE = /(?:n[°ºro.]*\s*(?:de\s*)?referenc[il1]a|numero\s*(?:de\s*)?referenc[il1]a|referenc[il1]a|ref\.?|n[°ºro.]*\s*(?:de\s*)?operaci[o0]n|numero\s*(?:de\s*)?operaci[o0]n|operaci[o0]n|comprobante\s*n[°ºro.]*|n[°ºro.]*\s*secuenc[il1]a|confirmation(?:\s*code|\s*#|\s*id)?|codigo\s*(?:de\s*)?aprobaci[o0]n|\bmemo\b)/i;
+
+  const cleanRefCandidate = (raw) => {
+    if (!raw) return null;
+    const stripped = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (stripped.length < 4 || stripped.length > 20) return null;
+    if (BAD_REF_WORDS.test(stripped)) return null;
+    // Debe contener al menos 3 dígitos para considerarse referencia bancaria real
+    const digitsCount = (stripped.match(/\d/g) || []).length;
+    if (digitsCount < 3) return null;
+    const isVePhone = /^(?:0?412|0?414|0?424|0?416|0?426)\d{7}$/.test(stripped);
+    if (isVePhone) return null;
+    return stripped;
+  };
+
+  for (let i = 0; i < normLines.length; i++) {
+    const m = normLines[i].match(REF_LABEL_RE);
+    if (!m) continue;
+    const afterLabel = normLines[i].slice((m.index || 0) + m[0].length);
+    const sameLineToken = afterLabel.match(/^\s*[:#\-]?\s*([a-z0-9]+(?:[ -][0-9]+)*)/i);
+    if (sameLineToken) {
+      const cand = cleanRefCandidate(sameLineToken[1]);
+      if (cand) {
+        referencia = cand;
         break;
       }
     }
-    if (referencia) break;
+    if (i + 1 < normLines.length) {
+      const nextToken = normLines[i + 1].match(/^[:#\-]?\s*([a-z0-9]+(?:[ -][0-9]+)*)/i);
+      if (nextToken) {
+        const cand = cleanRefCandidate(nextToken[1]);
+        if (cand) {
+          referencia = cand;
+          break;
+        }
+      }
+    }
   }
 
-  // Candidatos numéricos largos (6-16 dígitos, excluyendo teléfonos VE 0412/0414/0424/0416/0426)
+  // Candidatos numéricos largos (6-16 dígitos, excluyendo teléfonos VE 0412/0414/0424/0416/0426 y cédulas)
   const digitCandidates = [];
   const digitRegex = /\b\d{6,16}\b/g;
+  const textWithoutCedulas = cleanText.replace(/[VEJG]\s*-?\s*\d{6,9}/gi, ' ').replace(/[ -](?=\d)/g, '');
   let dm;
-  while ((dm = digitRegex.exec(cleanText.replace(/[ -](?=\d)/g, ''))) !== null) {
+  while ((dm = digitRegex.exec(textWithoutCedulas)) !== null) {
     const val = dm[0];
     const isVePhone = /^(?:0?412|0?414|0?424|0?416|0?426)\d{7}$/.test(val);
-    if (!isVePhone) {
+    if (!isVePhone && !digitCandidates.includes(val)) {
       digitCandidates.push(val);
     }
   }
@@ -276,27 +417,81 @@ export function extractPaymentFields(rawText = '') {
     referencia = digitCandidates.find((d) => d.length >= 6 && d.length <= 12) || digitCandidates[0];
   }
 
-  // 5. Extraer montos (Bs y USD)
+  // 5. Extraer montos (Bs y USD) priorizando líneas etiquetadas de monto principal y evitando comisiones/saldo
+  const montosBsLabeled = [];
   const montosBs = [];
   const montosUsd = [];
   const todosMontos = [];
 
+  const addUnique = (arr, val) => {
+    if (val !== null && !arr.includes(val)) arr.push(val);
+  };
+
+  const AMOUNT_NUM_RE = /(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+[.,]\d{1,2})/;
+  const BS_TOKEN_RE = /(?:bs\.?[sd]?|b5\.?|8s\.?|ves|bolivares)/i;
+  const MAIN_AMT_LABEL_RE = /(?:monto(?:\s*en\s*bs\.?)?|importe|total(?:\s*pagado)?|cantidad|pagado|debitado|amount)/i;
+
+  for (let i = 0; i < normLines.length; i++) {
+    const line = normLines[i];
+    const rawLine = rawLines[i];
+    if (isExcludedAmountLine(line)) continue;
+
+    // A. Línea con etiqueta de monto principal ("Monto: Bs. 250,00" o "Monto:\n250,00")
+    if (MAIN_AMT_LABEL_RE.test(line)) {
+      const mLabel = line.match(MAIN_AMT_LABEL_RE);
+      const after = line.slice((mLabel.index || 0) + mLabel[0].length);
+      const amtSame = after.match(AMOUNT_NUM_RE);
+      if (amtSame) {
+        const val = parseFlexibleAmount(amtSame[1]);
+        if (val !== null) {
+          addUnique(todosMontos, val);
+          if (metodoSugerido === 'zelle' || /\$|\busd\b/i.test(rawLine)) addUnique(montosUsd, val);
+          else addUnique(montosBsLabeled, val);
+        }
+      } else if (i + 1 < normLines.length && !isExcludedAmountLine(normLines[i + 1])) {
+        const amtNext = normLines[i + 1].match(AMOUNT_NUM_RE);
+        if (amtNext) {
+          const val = parseFlexibleAmount(amtNext[1]);
+          if (val !== null) {
+            addUnique(todosMontos, val);
+            if (metodoSugerido === 'zelle' || /\$|\busd\b/i.test(rawLines[i + 1])) addUnique(montosUsd, val);
+            else addUnique(montosBsLabeled, val);
+          }
+        }
+      }
+    }
+
+    // B. Monto explícito en Bs / VES en línea no excluida
+    if (BS_TOKEN_RE.test(line)) {
+      const bsPre = line.match(/(?:bs\.?[sd]?|b5\.?|8s\.?|ves|bolivares)\s*[:.]?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)/i);
+      const bsPost = line.match(/(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)\s*(?:bs\.?[sd]?|b5\.?|8s\.?|ves|bolivares)/i);
+      const rawAmt = bsPre?.[1] || bsPost?.[1];
+      if (rawAmt) {
+        const val = parseFlexibleAmount(rawAmt);
+        if (val !== null) {
+          addUnique(montosBs, val);
+          addUnique(todosMontos, val);
+        }
+      }
+    }
+  }
+
+  // C. Fallback global de Bs / USD en todo el texto (por si el OCR partió los símbolos)
   const bsRegex = /(?:bs\.?[sd]?|ves|bolivares)\s*[:.]?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)/gi;
   let bm;
   while ((bm = bsRegex.exec(norm)) !== null) {
     const val = parseFlexibleAmount(bm[1]);
     if (val !== null) {
-      montosBs.push(val);
-      todosMontos.push(val);
+      addUnique(montosBs, val);
+      addUnique(todosMontos, val);
     }
   }
-  // Formato inverso: 123,45 Bs
   const bsAfterRegex = /(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)\s*(?:bs\.?[sd]?|ves|bolivares)/gi;
   while ((bm = bsAfterRegex.exec(norm)) !== null) {
     const val = parseFlexibleAmount(bm[1]);
-    if (val !== null && !montosBs.includes(val)) {
-      montosBs.push(val);
-      todosMontos.push(val);
+    if (val !== null) {
+      addUnique(montosBs, val);
+      addUnique(todosMontos, val);
     }
   }
 
@@ -305,30 +500,22 @@ export function extractPaymentFields(rawText = '') {
   while ((um = usdRegex.exec(cleanText)) !== null) {
     const val = parseFlexibleAmount(um[1]);
     if (val !== null) {
-      montosUsd.push(val);
-      todosMontos.push(val);
+      addUnique(montosUsd, val);
+      addUnique(todosMontos, val);
     }
   }
   const usdAfterRegex = /(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)\s*(?:usd|dolares)/gi;
   while ((um = usdAfterRegex.exec(norm)) !== null) {
     const val = parseFlexibleAmount(um[1]);
-    if (val !== null && !montosUsd.includes(val)) {
-      montosUsd.push(val);
-      todosMontos.push(val);
+    if (val !== null) {
+      addUnique(montosUsd, val);
+      addUnique(todosMontos, val);
     }
   }
 
-  // Fallback monto etiquetado ("Monto: 1.250,00") sin símbolo explícito
-  const labeledAmtRegex = /(?:monto|importe|total|cantidad|pagado|amount)\s*[:\-]?\s*(\d{1,3}(?:[.,]\d{3})*[.,]\d{2}|\d+[.,]\d{2})/gi;
-  let lm;
-  while ((lm = labeledAmtRegex.exec(norm)) !== null) {
-    const val = parseFlexibleAmount(lm[1]);
-    if (val !== null && !todosMontos.includes(val)) {
-      todosMontos.push(val);
-      if (metodoSugerido === 'zelle') montosUsd.push(val);
-      else montosBs.push(val);
-    }
-  }
+  // Combinar montos Bs dando prioridad a los etiquetados como monto principal
+  const allMontosBs = [...montosBsLabeled];
+  montosBs.forEach((v) => addUnique(allMontosBs, v));
 
   // 6. Extraer fecha
   const dateMatch = cleanText.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b/);
@@ -349,11 +536,13 @@ export function extractPaymentFields(rawText = '') {
     metodoSugerido,
     referencia,
     candidatosReferencia: digitCandidates,
-    bancosDetectados: bancosDetectados.map((b) => b.name),
-    montosBs,
+    bancoOrigen,
+    bancoDestino,
+    bancosDetectados,
+    montosBs: allMontosBs,
     montosUsd,
     todosMontos,
-    montoBs: montosBs[0] ?? null,
+    montoBs: allMontosBs[0] ?? null,
     montoUsd: montosUsd[0] ?? null,
     fecha,
   };
@@ -523,31 +712,7 @@ export function validateReceiptAgainstForm(ocr, form = {}) {
     });
   }
 
-  // 4. Validación de bancos (Pago Móvil / Transferencia)
-  const needsBanks = form.metodo === 'pago_movil' || form.metodo === 'transferencia';
-  if (needsBanks && ocr.bancosDetectados?.length > 0) {
-    const selected = [form.bancoOrigen, form.bancoDestino].filter(Boolean);
-    if (selected.length > 0) {
-      const anyMatch = selected.some((b) => ocr.bancosDetectados.includes(b));
-      if (anyMatch) {
-        checks.push({
-          level: 'ok',
-          label: `Banco detectado: ${ocr.bancosDetectados.join(' · ')}`,
-        });
-      } else {
-        hasWarning = true;
-        checks.push({
-          level: 'warn',
-          label: `En la imagen se lee "${ocr.bancosDetectados.join(', ')}" y seleccionaste "${selected.join(' → ')}". Verifica que sean correctos.`,
-        });
-      }
-    } else {
-      checks.push({
-        level: 'ok',
-        label: `Banco(s) detectado(s): ${ocr.bancosDetectados.join(' · ')}`,
-      });
-    }
-  }
+  // 4. Bancos: el usuario los selecciona manualmente (no se autocompletan ni se validan aquí)
 
   // 5. Validación de monto (Bs / USD)
   const userBs = form.montoBs ? parseFloat(form.montoBs) : null;

@@ -85,6 +85,7 @@ export default function TiendasCliente({ session, onGoToPago }) {
   const [ocrProgress, setOcrProgress]           = useState({ stage: '', progress: 0 });
   const [ocrResult, setOcrResult]               = useState(null);
   const [ocrError, setOcrError]                 = useState(null);
+  const [ocrAutoFilled, setOcrAutoFilled]       = useState([]);
 
   // Preview de comprobante de pago
   useEffect(() => {
@@ -94,49 +95,37 @@ export default function TiendasCliente({ session, onGoToPago }) {
     return () => URL.revokeObjectURL(url);
   }, [pagoFile]);
 
-  const applyOcrFields = useCallback((result, onlyEmpty = true) => {
-    if (!result || result.skipped) return;
-    if (result.metodoSugerido && (onlyEmpty ? !pagoReferencia : true)) {
-      setPagoMetodo(result.metodoSugerido);
-    }
-    if (result.referencia && (!onlyEmpty || !pagoReferencia.trim())) {
+  const applyOcrFields = useCallback((result) => {
+    if (!result || result.skipped) return [];
+    const filled = [];
+
+    if (result.referencia) {
       setPagoReferencia(result.referencia);
+      filled.push('Referencia');
     }
-    if (result.montoBs && (!onlyEmpty || !pagoMontoBs)) {
-      setPagoMontoBs(String(result.montoBs));
+    if (result.montoBs !== null && result.montoBs !== undefined) {
+      setPagoMontoBs(Number(result.montoBs).toFixed(2));
+      filled.push('Monto en Bs');
     }
-    if (result.bancosDetectados?.length > 0) {
-      if (!onlyEmpty || !pagoBancoOrigen) {
-        setPagoBancoOrigen(result.bancosDetectados[0]);
-      }
-      if (result.bancosDetectados[1] && (!onlyEmpty || !pagoBancoDestino)) {
-        setPagoBancoDestino(result.bancosDetectados[1]);
-      }
-    }
-  }, [pagoReferencia, pagoMontoBs, pagoBancoOrigen, pagoBancoDestino]);
+    setOcrAutoFilled(filled);
+    return filled;
+  }, []);
 
   const runReceiptOcr = useCallback(async (file) => {
     if (!file) return;
     setOcrScanning(true);
     setOcrError(null);
     setOcrResult(null);
+    setOcrAutoFilled([]);
     setOcrProgress({ stage: 'Preparando imagen...', progress: 5 });
 
     try {
       const result = await analyzePaymentReceipt(file, (p) => setOcrProgress(p));
       setOcrResult(result);
 
-      // Autocompletar campos vacíos automáticamente si se detectaron en la imagen
-      if (result && !result.skipped && result.esComprobante) {
-        if (result.metodoSugerido) setPagoMetodo((prev) => prev || result.metodoSugerido);
-        if (result.referencia) setPagoReferencia((prev) => (prev.trim() ? prev : result.referencia));
-        if (result.montoBs) setPagoMontoBs((prev) => (prev ? prev : String(result.montoBs)));
-        if (result.bancosDetectados?.length > 0) {
-          setPagoBancoOrigen((prev) => prev || result.bancosDetectados[0]);
-          if (result.bancosDetectados[1]) {
-            setPagoBancoDestino((prev) => prev || result.bancosDetectados[1]);
-          }
-        }
+      // Asignar automáticamente los datos leídos del capture a los campos del formulario
+      if (result && !result.skipped) {
+        applyOcrFields(result);
       }
     } catch (err) {
       console.warn('[TiendasCliente] Error leyendo comprobante con OCR:', err);
@@ -144,7 +133,7 @@ export default function TiendasCliente({ session, onGoToPago }) {
     } finally {
       setOcrScanning(false);
     }
-  }, []);
+  }, [applyOcrFields]);
 
   const resetPagoForm = () => {
     setPagoMetodo('pago_movil');
@@ -159,6 +148,7 @@ export default function TiendasCliente({ session, onGoToPago }) {
     setOcrProgress({ stage: '', progress: 0 });
     setOcrResult(null);
     setOcrError(null);
+    setOcrAutoFilled([]);
     setSelectedRepId('');
   };
 
@@ -171,6 +161,7 @@ export default function TiendasCliente({ session, onGoToPago }) {
     setPagoFile(f || null);
     setOcrResult(null);
     setOcrError(null);
+    setOcrAutoFilled([]);
     if (orderResult && orderResult.includes('comprobante')) {
       setOrderResult(null);
     }
@@ -658,8 +649,8 @@ export default function TiendasCliente({ session, onGoToPago }) {
 
       {/* ── Modal de tienda ── */}
       {selected && (
-        <div className="tc-overlay" onClick={closeStore}>
-          <div className="tc-modal" onClick={e => e.stopPropagation()}>
+        <div className="tc-overlay">
+          <div className="tc-modal">
             <div className="tc-modal-banner" />
             <div className="tc-modal-header">
               <h2>{selected.nombre_comercial}</h2>
@@ -1054,7 +1045,8 @@ export default function TiendasCliente({ session, onGoToPago }) {
                         ocrResult={ocrResult}
                         validation={ocrValidation}
                         error={ocrError}
-                        onApplyDetected={() => applyOcrFields(ocrResult, false)}
+                        autoFilledFields={ocrAutoFilled}
+                        onApplyDetected={() => applyOcrFields(ocrResult)}
                         onRetry={() => pagoFile && runReceiptOcr(pagoFile)}
                       />
                     </div>
